@@ -50,9 +50,19 @@ class RuntimeManager(private val context: Context) {
     suspend fun install(type: RuntimeType, onProgress: (String, Int?) -> Unit) =
         withContext(Dispatchers.IO) {
             log.append("install:${type.key}", "Installing ${type.label} runtime on ${arch()}")
+            val roots = ROOTS.getValue(type)
+            val version = installPackages(roots, onProgress)
+            onProgress("Final setup…", 99)
+            postInstall(type, version)
+            log.append("install:${type.key}", "Installed ${type.label} $version")
+            onProgress("Installed", 100)
+        }
+
+    /** Downloads and extracts the given packages and their dependencies. Returns the first root version. */
+    suspend fun installPackages(roots: List<String>, onProgress: (String, Int?) -> Unit): String =
+        withContext(Dispatchers.IO) {
             onProgress("Loading package list…", null)
             val index = fetchIndex(arch())
-            val roots = ROOTS.getValue(type)
             val packages = TermuxRepo.resolve(index, roots)
             val total = packages.sumOf { it.size }.coerceAtLeast(1L)
             var done = 0L
@@ -69,11 +79,7 @@ class RuntimeManager(private val context: Context) {
                 deb.delete()
                 done += pkg.size
             }
-            onProgress("Final setup…", 99)
-            val version = packages.first { it.name == roots.first() }.version
-            postInstall(type, version)
-            log.append("install:${type.key}", "Installed ${type.label} $version")
-            onProgress("Installed", 100)
+            packages.first { it.name == roots.first() }.version
         }
 
     private fun postInstall(type: RuntimeType, version: String) {

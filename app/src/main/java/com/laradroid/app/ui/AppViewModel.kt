@@ -3,6 +3,7 @@ package com.laradroid.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.laradroid.app.git.GitManager
 import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
 import com.laradroid.app.model.Site
@@ -28,6 +29,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val rt = RuntimeManager(app)
     private val server = ServerManager(rt)
+    private val git = GitManager(app, rt)
     private val store = SiteStore(File(app.filesDir, "sites.json"))
 
     private val _sites = MutableStateFlow<List<Site>>(emptyList())
@@ -49,6 +51,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val logText: StateFlow<String> = _logText.asStateFlow()
 
     val logPath: String get() = rt.log.path()
+
+    val gitToken: String get() = git.token()
+
+    fun gitRemote(site: Site): String = git.remoteUrl(site)
 
     val serverStates: StateFlow<Map<String, ServerState>> = server.states
 
@@ -100,7 +106,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun createSite(name: String, type: SiteType) {
+    fun createSite(name: String, type: SiteType, cloneUrl: String = "", cloneToken: String = "") {
         if (_busy.value != null) return
         val slug = name.trim().lowercase()
         if (!slug.matches(Regex("[a-z][a-z0-9-]{1,30}"))) {
@@ -111,11 +117,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _message.value = "A site named '$slug' already exists"
             return
         }
+        val cloning = cloneUrl.isNotBlank()
+        if (cloning) git.saveToken(cloneToken)
         val runtime = type.runtime
         viewModelScope.launch {
             var site: Site? = null
             var failure: String? = null
-            try {
+            suspend fun ensureRuntime() {
                 if (!rt.info(runtime).installed) {
                     _busy.value = BusyState("Installing ${runtime.label} runtime", "Preparing…")
                     rt.install(runtime) { msg, pct ->
@@ -123,6 +131,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     refreshRuntimes()
                 }
+            }
+            try {
                 val port = nextPort()
                 val newSite = Site(
                     id = slug,
@@ -133,23 +143,83 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     createdAt = System.currentTimeMillis()
                 )
                 site = newSite
-                _busy.value = BusyState("Creating ${type.label} site", "Preparing project…")
-                ProjectCreator(getApplication(), rt).create(newSite) { line ->
-                    _busy.value = BusyState("Creating ${type.label} site", line.takeLast(180))
+                if (cloning) {
+                    _busy.value = BusyState("Cloning into '$slug'", "Preparing…")
+                    git.clone(newSite, cloneUrl) { msg, pct ->
+                        _busy.value = BusyState("Cloning into '$slug'", msg, pct)
+                    }
+                    ensureRuntime()
+                } else {
+                    if (type == SiteType.LARAVEL_PHP) ensureRuntime()
+                    _busy.value = BusyState("Creating ${type.label} site", "Preparing project…")
+                    ProjectCreator(getApplication(), rt).create(newSite) { line ->
+                        _busy.value = BusyState("Creating ${type.label} site", line.takeLast(180))
+                    }
+                    ensureRuntime()
                 }
                 val updated = _sites.value + newSite
                 _sites.value = updated
                 store.save(updated)
-                _message.value = "Site '${newSite.name}' created"
+                _message.value = if (cloning) "Cloned '${newSite.name}' from GitHub" else "Site '${newSite.name}' created"
             } catch (e: Exception) {
                 site?.let { runCatching { File(it.dir).deleteRecursively() } }
                 val details = e.message ?: e.toString()
                 rt.log.append("create:${type.key}", "FAILED to create site '$slug':\n$details")
-                failure = "Could not create the ${type.label} site '$slug'.\n\n$details"
+                failure = if (cloning) {
+                    "Could not clone the repository into site '$slug'.\n\n$details"
+                } else {
+                    "Could not create the ${type.label} site '$slug'.\n\n$details"
+                }
             } finally {
                 _busy.value = null
                 refreshRuntimes()
                 failure?.let { _error.value = it }
+            }
+        }
+    }
+
+    fun pushSite(site: Site, url: String, token: String) {
+        if (_busy.value != null) return
+        git.saveToken(token)
+        viewModelScope.launch {
+            var failure: String? = null
+            var ok: String? = null
+            try {
+                _busy.value = BusyState("Pushing ${site.name}", "Preparing…")
+                git.push(site, url) { msg, pct ->
+                    _busy.value = BusyState("Pushing ${site.name}", msg, pct)
+                }
+                ok = "Pushed '${site.name}' to GitHub"
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("git", "FAILED to push '${site.name}':\n$details")
+                failure = "Could not push site '${site.name}'.\n\n$details"
+            } finally {
+                _busy.value = null
+                failure?.let { _error.value = it } ?: ok?.let { _message.value = it }
+            }
+        }
+    }
+
+    fun pullSite(site: Site, url: String, token: String) {
+        if (_busy.value != null) return
+        git.saveToken(token)
+        viewModelScope.launch {
+            var failure: String? = null
+            var ok: String? = null
+            try {
+                _busy.value = BusyState("Pulling ${site.name}", "Preparing…")
+                git.pull(site, url) { msg, pct ->
+                    _busy.value = BusyState("Pulling ${site.name}", msg, pct)
+                }
+                ok = "Pulled '${site.name}' from GitHub"
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("git", "FAILED to pull '${site.name}':\n$details")
+                failure = "Could not pull site '${site.name}'.\n\n$details"
+            } finally {
+                _busy.value = null
+                failure?.let { _error.value = it } ?: ok?.let { _message.value = it }
             }
         }
     }

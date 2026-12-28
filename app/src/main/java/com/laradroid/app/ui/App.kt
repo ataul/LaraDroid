@@ -3,6 +3,7 @@ package com.laradroid.app.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,12 +22,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
@@ -64,18 +69,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.laradroid.app.file.FileTree
 import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
 import com.laradroid.app.model.Site
 import com.laradroid.app.model.SiteType
 import com.laradroid.app.site.ServerState
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,6 +101,8 @@ fun LaraDroidApp(vm: AppViewModel) {
 
     var tab by remember { mutableStateOf(0) }
     var showNewSite by remember { mutableStateOf(false) }
+    var filesSite by remember { mutableStateOf<Site?>(null) }
+    var gitSite by remember { mutableStateOf<Site?>(null) }
     val snackbarHost = remember { SnackbarHostState() }
 
     LaunchedEffect(message) {
@@ -165,7 +178,9 @@ fun LaraDroidApp(vm: AppViewModel) {
                     onStart = vm::startSite,
                     onStop = vm::stopSite,
                     onDelete = vm::deleteSite,
-                    onNew = { showNewSite = true }
+                    onNew = { showNewSite = true },
+                    onFiles = { filesSite = it },
+                    onGit = { gitSite = it }
                 )
             } else if (tab == 1) {
                 RuntimesScreen(
@@ -187,10 +202,32 @@ fun LaraDroidApp(vm: AppViewModel) {
     if (showNewSite) {
         NewSiteDialog(
             runtimes = runtimes,
+            initialToken = vm.gitToken,
             onDismiss = { showNewSite = false },
-            onCreate = { name, type ->
+            onCreate = { name, type, url, token ->
                 showNewSite = false
-                vm.createSite(name, type)
+                vm.createSite(name, type, url, token)
+            }
+        )
+    }
+
+    filesSite?.let { site ->
+        FileManagerDialog(site) { filesSite = null }
+    }
+
+    gitSite?.let { site ->
+        GitHubDialog(
+            site = site,
+            initialUrl = vm.gitRemote(site),
+            initialToken = vm.gitToken,
+            onDismiss = { gitSite = null },
+            onPull = { url, token ->
+                gitSite = null
+                vm.pullSite(site, url, token)
+            },
+            onPush = { url, token ->
+                gitSite = null
+                vm.pushSite(site, url, token)
             }
         )
     }
@@ -218,7 +255,9 @@ private fun SitesScreen(
     onStart: (Site) -> Unit,
     onStop: (Site) -> Unit,
     onDelete: (Site) -> Unit,
-    onNew: () -> Unit
+    onNew: () -> Unit,
+    onFiles: (Site) -> Unit,
+    onGit: (Site) -> Unit
 ) {
     if (sites.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -259,7 +298,9 @@ private fun SitesScreen(
                 state = states[site.id] ?: ServerState(),
                 onStart = { onStart(site) },
                 onStop = { onStop(site) },
-                onDelete = { onDelete(site) }
+                onDelete = { onDelete(site) },
+                onFiles = { onFiles(site) },
+                onGit = { onGit(site) }
             )
         }
         Spacer(Modifier.height(72.dp))
@@ -272,7 +313,9 @@ private fun SiteCard(
     state: ServerState,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onFiles: () -> Unit,
+    onGit: () -> Unit
 ) {
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
@@ -349,6 +392,20 @@ private fun SiteCard(
                         Spacer(Modifier.width(6.dp))
                         Text("Start")
                     }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onFiles) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Files")
+                }
+                TextButton(onClick = onGit) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("GitHub")
                 }
             }
 
@@ -496,19 +553,24 @@ private fun RuntimesScreen(
 @Composable
 private fun NewSiteDialog(
     runtimes: Map<RuntimeType, RuntimeInfo>,
+    initialToken: String,
     onDismiss: () -> Unit,
-    onCreate: (String, SiteType) -> Unit
+    onCreate: (String, SiteType, String, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(SiteType.LARAVEL_PHP) }
+    var clone by remember { mutableStateOf(false) }
+    var repoUrl by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf(initialToken) }
     val runtimeInfo = runtimes[type.runtime]
     val nameValid = name.trim().lowercase().matches(Regex("[a-z][a-z0-9-]{1,30}"))
+    val canCreate = nameValid && (!clone || repoUrl.isNotBlank())
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New site") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -521,6 +583,41 @@ private fun NewSiteDialog(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(12.dp))
+                Text("Source", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = !clone, onClick = { clone = false })
+                    Text("New project", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.width(12.dp))
+                    RadioButton(selected = clone, onClick = { clone = true })
+                    Text("Clone from GitHub", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (clone) {
+                    OutlinedTextField(
+                        value = repoUrl,
+                        onValueChange = { repoUrl = it },
+                        label = { Text("Repository URL") },
+                        placeholder = { Text("https://github.com/you/repo") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it },
+                        label = { Text("Access token (for private repos)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Git installs on first use. The site name is the folder name. Enter the template type below so the app knows how to run the site.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Text("Template", style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(4.dp))
@@ -561,9 +658,9 @@ private fun NewSiteDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(name.trim().lowercase(), type) },
-                enabled = nameValid
-            ) { Text("Create") }
+                onClick = { onCreate(name.trim().lowercase(), type, repoUrl.trim(), token.trim()) },
+                enabled = canCreate
+            ) { Text(if (clone) "Clone" else "Create") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -688,5 +785,256 @@ private fun BusyDialog(busy: BusyState) {
             }
         },
         confirmButton = {}
+    )
+}
+
+@Composable
+private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
+    val root = remember(site.id) { File(site.dir) }
+    var relDir by remember { mutableStateOf("") }
+    var editPath by remember { mutableStateOf<String?>(null) }
+    var text by remember { mutableStateOf("") }
+    var savedText by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var newName by remember { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<String?>(null) }
+    var version by remember { mutableStateOf(0) }
+
+    fun openFile(rel: String) {
+        val file = FileTree.resolve(root, rel) ?: return
+        if (!file.isFile) return
+        val content = FileTree.readText(file)
+        if (content == null) {
+            notice = if (file.length() > FileTree.MAX_EDIT_BYTES) "File is too large to edit (over 1 MB)." else "This file is binary and cannot be edited here."
+            return
+        }
+        editPath = rel
+        text = content
+        savedText = content
+        notice = null
+    }
+
+    fun saveFile() {
+        val rel = editPath ?: return
+        val file = FileTree.resolve(root, rel) ?: return
+        try {
+            file.writeText(text)
+            savedText = text
+            notice = "Saved"
+        } catch (e: Exception) {
+            notice = "Save failed: ${e.message}"
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        notice = null
+                        if (editPath != null) {
+                            editPath = null
+                        } else if (relDir.isNotEmpty()) {
+                            relDir = FileTree.parent(relDir)
+                        } else {
+                            onDismiss()
+                        }
+                    }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    }
+                    Column(Modifier.weight(1f)) {
+                        val title = editPath?.substringAfterLast('/') ?: if (relDir.isEmpty()) site.name else relDir
+                        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(
+                            "/${editPath ?: relDir}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    if (editPath != null) {
+                        Button(onClick = { saveFile() }, enabled = text != savedText) { Text("Save") }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+                notice?.let { msg ->
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+                HorizontalDivider()
+                Spacer(Modifier.height(8.dp))
+
+                if (editPath == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { newName = ""; notice = null }) { Text("New file") }
+                        if (newName != null) {
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedTextField(
+                                value = newName ?: "",
+                                onValueChange = { newName = it },
+                                label = { Text("File name") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            TextButton(
+                                enabled = FileTree.isValidName(newName ?: ""),
+                                onClick = {
+                                    val name = (newName ?: "").trim()
+                                    val rel = FileTree.join(relDir, name)
+                                    val file = FileTree.resolve(root, rel)
+                                    if (file != null) {
+                                        runCatching {
+                                            file.parentFile?.mkdirs()
+                                            file.writeText("")
+                                        }.onSuccess {
+                                            newName = null
+                                            version++
+                                            openFile(rel)
+                                        }.onFailure { notice = "Could not create file: ${it.message}" }
+                                    } else {
+                                        notice = "Invalid file name."
+                                    }
+                                }
+                            ) { Text("Create") }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val entries = remember(relDir, version) { FileTree.list(root, relDir) }
+                    val listScroll = rememberScrollState()
+                    Column(Modifier.fillMaxSize().verticalScroll(listScroll)) {
+                        if (entries.isEmpty()) {
+                            Text(
+                                "This folder is empty.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        entries.forEach { entry ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        notice = null
+                                        if (entry.isDir) relDir = FileTree.join(relDir, entry.name)
+                                        else openFile(FileTree.join(relDir, entry.name))
+                                    }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    if (entry.isDir) "${entry.name}/" else entry.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (entry.isDir) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!entry.isDir) {
+                                    val sizeText = if (entry.size < 1024) "${entry.size} B" else "${entry.size / 1024} KB"
+                                    Text(
+                                        sizeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    TextButton(onClick = { deleteTarget = FileTree.join(relDir, entry.name) }) {
+                                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp)
+                    )
+                }
+            }
+        }
+    }
+
+    deleteTarget?.let { rel ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete ${rel.substringAfterLast('/')}?") },
+            text = { Text("This deletes the file from the site folder.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val file = FileTree.resolve(root, rel)
+                    deleteTarget = null
+                    if (file != null) {
+                        if (file.delete()) {
+                            version++
+                            notice = "Deleted ${rel.substringAfterLast('/')}"
+                        } else {
+                            notice = "Could not delete the file."
+                        }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun GitHubDialog(
+    site: Site,
+    initialUrl: String,
+    initialToken: String,
+    onDismiss: () -> Unit,
+    onPull: (String, String) -> Unit,
+    onPush: (String, String) -> Unit
+) {
+    var url by remember { mutableStateOf(initialUrl) }
+    var token by remember { mutableStateOf(initialToken) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("GitHub · ${site.name}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Repository URL") },
+                    placeholder = { Text("https://github.com/you/repo") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text("Access token") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Pull downloads and merges the latest files. Push commits your changes and uploads them. The token is saved only on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onPush(url, token) }, enabled = url.isNotBlank()) { Text("Push") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onPull(url, token) }, enabled = url.isNotBlank()) { Text("Pull") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
     )
 }

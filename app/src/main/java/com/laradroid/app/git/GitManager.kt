@@ -1,0 +1,206 @@
+package com.laradroid.app.git
+
+import android.content.Context
+import com.laradroid.app.model.Site
+import com.laradroid.app.runtime.RuntimeManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Runs git for a site folder.
+ * Git comes from the Termux repository and installs on first use.
+ * The access token is kept in app preferences and is never put in the remote URL.
+ */
+class GitManager(private val context: Context, private val rt: RuntimeManager) {
+
+    private val prefs = context.getSharedPreferences("git", Context.MODE_PRIVATE)
+    private val gitBin = File(rt.prefix, "bin/git")
+
+    fun token(): String = prefs.getString("token", "") ?: ""
+
+    fun saveToken(value: String) {
+        val v = value.trim()
+        if (v.isNotEmpty() && v != token()) prefs.edit().putString("token", v).apply()
+    }
+
+    fun remoteUrl(site: Site): String = prefs.getString("remote_${site.id}", "") ?: ""
+
+    private fun saveRemote(site: Site, url: String) {
+        prefs.edit().putString("remote_${site.id}", url).apply()
+    }
+
+    fun normalizeUrl(input: String): String {
+        val text = input.trim()
+        if (text.isEmpty()) return ""
+        if (text.startsWith("https://") || text.startsWith("http://") || text.startsWith("git@") || text.startsWith("ssh://")) {
+            return if (text.endsWith(".git")) text else "$text.git"
+        }
+        val clean = text.removeSuffix(".git")
+        if (Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+").matches(clean)) {
+            return "https://github.com/$clean.git"
+        }
+        return text
+    }
+
+    suspend fun ensureGit(progress: (String, Int?) -> Unit) {
+        if (gitBin.exists()) return
+        progress("Installing git…", null)
+        rt.log.append("git", "Installing git package")
+        rt.installPackages(listOf("git")) { msg, pct -> progress(msg, pct) }
+        if (!gitBin.exists()) throw IllegalStateException("git was not installed")
+        rt.log.append("git", "git installed")
+    }
+
+    suspend fun clone(site: Site, urlInput: String, progress: (String, Int?) -> Unit): Unit = withContext(Dispatchers.IO) {
+        progress("Checking git…", null)
+        ensureGit(progress)
+        val url = normalizeUrl(urlInput)
+        if (url.isBlank()) throw IllegalStateException("Enter the GitHub repository URL.")
+        saveRemote(site, url)
+        val dir = File(site.dir)
+        if (dir.exists()) dir.deleteRecursively()
+        dir.parentFile?.mkdirs()
+        progress("Cloning repository…", null)
+        val clone = run(
+            site,
+            listOf("clone", url, dir.absolutePath),
+            token(),
+            cwd = rt.sitesDir
+        ) { line ->
+            if (line.isNotBlank()) progress(line.takeLast(120), null)
+        }
+        if (clone.code != 0) throw IllegalStateException("git clone failed\n${clone.tail()}")
+        if (!dir.isDirectory) throw IllegalStateException("Project folder was not created")
+        // Keep the stored URL clean (no token) as the origin URL.
+        run(site, listOf("remote", "set-url", "origin", url))
+    }
+
+    suspend fun push(site: Site, urlInput: String, progress: (String, Int?) -> Unit) = withContext(Dispatchers.IO) {
+        progress("Checking git…", null)
+        ensureGit(progress)
+        val url = normalizeUrl(urlInput).ifBlank { remoteUrl(site) }
+        if (url.isBlank()) throw IllegalStateException("Enter the GitHub repository URL.")
+        saveRemote(site, url)
+
+        initRepo(site, url)
+        progress("Saving changes…", null)
+        val add = run(site, listOf("add", "-A"))
+        if (add.code != 0) throw IllegalStateException("git add failed\n${add.tail()}")
+
+        val staged = run(site, listOf("diff", "--cached", "--quiet"))
+        if (staged.code != 0) {
+            progress("Committing changes…", null)
+            val commit = run(site, listOf("commit", "-m", "Update from LaraDroid"))
+            if (commit.code != 0) throw IllegalStateException("git commit failed\n${commit.tail()}")
+        }
+
+        val branch = currentBranch(site)
+        progress("Pushing to GitHub…", null)
+        val push = run(site, listOf("push", "-u", "origin", branch), token()) { line ->
+            if (line.isNotBlank()) progress(line.takeLast(120), null)
+        }
+        if (push.code != 0) throw IllegalStateException("git push failed\n${push.tail()}")
+    }
+
+    suspend fun pull(site: Site, urlInput: String, progress: (String, Int?) -> Unit) = withContext(Dispatchers.IO) {
+        progress("Checking git…", null)
+        ensureGit(progress)
+        val url = normalizeUrl(urlInput).ifBlank { remoteUrl(site) }
+        if (url.isBlank()) throw IllegalStateException("Enter the GitHub repository URL.")
+        saveRemote(site, url)
+
+        initRepo(site, url)
+        val tok = token()
+        progress("Fetching from GitHub…", null)
+        val fetch = run(site, listOf("fetch", "origin"), tok) { line ->
+            if (line.isNotBlank()) progress(line.takeLast(120), null)
+        }
+        if (fetch.code != 0) throw IllegalStateException("git fetch failed\n${fetch.tail()}")
+
+        val branch = remoteDefaultBranch(site, tok) ?: currentBranch(site)
+        progress("Pulling changes from $branch…", null)
+        val pull = run(site, listOf("pull", "--no-edit", "origin", branch), tok) { line ->
+            if (line.isNotBlank()) progress(line.takeLast(120), null)
+        }
+        if (pull.code != 0) throw IllegalStateException("git pull failed\n${pull.tail()}")
+    }
+
+    private fun initRepo(site: Site, url: String) {
+        val dir = File(site.dir)
+        if (!File(dir, ".git").isDirectory) {
+            val init = run(site, listOf("init", "-b", "main"))
+            if (init.code != 0) {
+                // Very old git without -b support.
+                val plain = run(site, listOf("init"))
+                if (plain.code != 0) throw IllegalStateException("git init failed\n${plain.tail()}")
+            }
+        }
+        val remotes = run(site, listOf("remote")).out.lines().map { it.trim() }
+        val code = if ("origin" in remotes) {
+            run(site, listOf("remote", "set-url", "origin", url)).code
+        } else {
+            run(site, listOf("remote", "add", "origin", url)).code
+        }
+        if (code != 0) throw IllegalStateException("Could not set the remote repository")
+    }
+
+    private fun currentBranch(site: Site): String {
+        val result = run(site, listOf("symbolic-ref", "--short", "HEAD"))
+        val name = result.out.lines().firstOrNull { it.isNotBlank() }?.trim()
+        return if (result.code == 0 && !name.isNullOrBlank()) name else "main"
+    }
+
+    private fun remoteDefaultBranch(site: Site, tok: String): String? {
+        val result = run(site, listOf("ls-remote", "--symref", "origin", "HEAD"), tok)
+        if (result.code != 0) return null
+        for (line in result.out.lines()) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("ref: refs/heads/")) {
+                return trimmed.removePrefix("ref: refs/heads/").substringBefore('\t').trim().ifEmpty { null }
+            }
+        }
+        return null
+    }
+
+    private data class GitResult(val code: Int, val out: String) {
+        fun tail(): String = out.lines().filter { it.isNotBlank() }.takeLast(20).joinToString("\n")
+    }
+
+    private fun run(
+        site: Site,
+        args: List<String>,
+        tok: String? = null,
+        cwd: File = File(site.dir),
+        onLine: (String) -> Unit = {}
+    ): GitResult {
+        val lines = mutableListOf<String>()
+        val cmd = mutableListOf(gitBin.absolutePath)
+        val useToken = !tok.isNullOrBlank()
+        if (useToken) {
+            // Pass the token to git through an inline credential helper that reads an env var.
+            cmd += listOf(
+                "-c", "credential.helper=",
+                "-c", "credential.helper=!f() { echo username=x-access-token; echo \"password=\$GIT_TOKEN\"; }; f"
+            )
+        }
+        cmd += args
+        val env = buildMap {
+            put("GIT_TERMINAL_PROMPT", "0")
+            put("GIT_SSL_CAINFO", rt.certFile.absolutePath)
+            put("GIT_AUTHOR_NAME", "LaraDroid")
+            put("GIT_AUTHOR_EMAIL", "laradroid@localhost")
+            put("GIT_COMMITTER_NAME", "LaraDroid")
+            put("GIT_COMMITTER_EMAIL", "laradroid@localhost")
+            if (useToken) put("GIT_TOKEN", tok!!.trim())
+        }
+        val code = rt.runCommand(cmd, cwd, { line ->
+            val clean = line.trimEnd()
+            synchronized(lines) { lines += clean }
+            rt.log.append("git", clean)
+            onLine(clean)
+        }, env)
+        val out = synchronized(lines) { lines.joinToString("\n") }
+        return GitResult(code, out)
+    }
+}
