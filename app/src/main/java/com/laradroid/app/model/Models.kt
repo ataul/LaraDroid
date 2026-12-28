@@ -1,0 +1,77 @@
+package com.laradroid.app.model
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+enum class RuntimeType(val key: String, val label: String) {
+    PHP("php", "PHP"),
+    GO("go", "Go"),
+    RUST("rust", "Rust")
+}
+
+enum class SiteType(val key: String, val label: String, val runtime: RuntimeType) {
+    LARAVEL_PHP("php", "Laravel (PHP)", RuntimeType.PHP),
+    GO("go", "Go web app", RuntimeType.GO),
+    RUST("rust", "Rust web app", RuntimeType.RUST);
+
+    companion object {
+        fun fromKey(key: String): SiteType = entries.firstOrNull { it.key == key } ?: LARAVEL_PHP
+    }
+}
+
+data class RuntimeInfo(
+    val type: RuntimeType,
+    val installed: Boolean,
+    val version: String? = null
+)
+
+data class Site(
+    val id: String,
+    val name: String,
+    val type: SiteType,
+    val dir: String,
+    val port: Int,
+    val createdAt: Long
+) {
+    val url: String get() = "http://127.0.0.1:$port"
+}
+
+class SiteStore(private val file: File) {
+    fun load(): List<Site> {
+        if (!file.exists()) return emptyList()
+        return try {
+            val array = JSONArray(file.readText())
+            (0 until array.length()).mapNotNull { i ->
+                val o = array.getJSONObject(i)
+                Site(
+                    id = o.getString("id"),
+                    name = o.getString("name"),
+                    type = SiteType.fromKey(o.getString("type")),
+                    dir = o.getString("dir"),
+                    port = o.getInt("port"),
+                    createdAt = o.optLong("createdAt")
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun save(sites: List<Site>) {
+        val array = JSONArray()
+        for (s in sites) {
+            array.put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("name", s.name)
+                    .put("type", s.type.key)
+                    .put("dir", s.dir)
+                    .put("port", s.port)
+                    .put("createdAt", s.createdAt)
+            )
+        }
+        file.parentFile?.mkdirs()
+        file.writeText(array.toString())
+    }
+}
