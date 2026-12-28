@@ -41,6 +41,31 @@ object Processes {
         process.destroy()
     }
 
+    /** Sends SIGINT to the child processes of [process] and keeps [process] alive. */
+    fun interruptChildren(process: Process) {
+        try {
+            val pid = pidOf(process)
+            if (pid <= 0) return
+            val children = childPids()
+            val toSignal = mutableListOf<Int>()
+            fun collect(parent: Int) {
+                children[parent]?.forEach { child ->
+                    toSignal.add(child)
+                    collect(child)
+                }
+            }
+            collect(pid)
+            for (id in toSignal) {
+                try {
+                    AndroidProcess.sendSignal(id, 2)
+                } catch (e: Throwable) {
+                }
+            }
+        } catch (e: Throwable) {
+            // Nothing to interrupt.
+        }
+    }
+
     private fun pidOf(process: Process): Int {
         try {
             val method = process.javaClass.getMethod("pid")
