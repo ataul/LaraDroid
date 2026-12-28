@@ -125,7 +125,9 @@ class TerminalSession(
         job = scope.launch(Dispatchers.IO) {
             val batch = mutableListOf<TerminalLine>()
             try {
-                val pb = ProcessBuilder("/system/bin/sh", "-c", command)
+                rt.ensureBinWrappers()
+                val script = ShellScripts.prelude(rt.prefix, php = File(rt.prefix, "bin/php")) + command
+                val pb = ProcessBuilder("/system/bin/sh", "-c", script)
                     .directory(cwd)
                     .redirectErrorStream(true)
                 pb.environment().putAll(

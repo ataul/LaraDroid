@@ -168,11 +168,13 @@ class RuntimeManager(private val context: Context) {
     /** Recreates missing local wrappers for Composer and the Laravel installer without downloading anything. */
     @Synchronized
     fun ensureBinWrappers(php: String = File(prefix, "bin/php").absolutePath) {
-        if (composerPhar.isFile && composerPhar.length() >= 500_000 && !composerBin.exists()) {
+        if (composerPhar.isFile && composerPhar.length() >= 500_000 &&
+            !isWrapperFor(composerBin, composerPhar.name)
+        ) {
             writeBinWrapper(composerBin, php, composerPhar)
         }
         val installerProxy = File(home, ".composer/vendor/bin/laravel")
-        if (installerProxy.isFile && !laravelBin.exists()) {
+        if (installerProxy.isFile && !isWrapperFor(laravelBin, installerProxy.absolutePath)) {
             writeBinWrapper(laravelBin, php, installerProxy)
         }
         for (wrapper in listOf(composerBin, laravelBin)) {
@@ -181,6 +183,9 @@ class RuntimeManager(private val context: Context) {
             }
         }
     }
+
+    private fun isWrapperFor(wrapper: File, target: String): Boolean =
+        wrapper.isFile && runCatching { wrapper.readText().contains(target) }.getOrDefault(false)
 
     private fun writeBinWrapper(dest: File, php: String, target: File) {
         dest.parentFile?.mkdirs()
