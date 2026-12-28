@@ -10,7 +10,7 @@ import java.io.File
 
 /**
  * Creates the files of a new site.
- * - Laravel: runs `composer create-project laravel/laravel`.
+ * - Laravel: runs `laravel new` via the Laravel installer.
  * - Go / Rust: copies a self-contained starter web app from assets.
  */
 class ProjectCreator(private val context: Context, private val rt: RuntimeManager) {
@@ -44,25 +44,26 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
     private fun createLaravel(site: Site, dir: File, onProgress: (String) -> Unit) {
         val tail = ArrayDeque<String>()
         val php = File(rt.prefix, "bin/php").absolutePath
-        onProgress("Running composer create-project laravel/laravel…")
+        rt.ensureLaravelInstaller(php)
+        onProgress("Running laravel new…")
         rt.log.append("create:${site.type.key}", "Creating site '${site.name}' in ${dir.absolutePath}")
         val code = rt.runCommand(
             command = listOf(
                 php,
-                rt.composerPhar.absolutePath,
-                "create-project",
-                "laravel/laravel",
+                rt.laravelBin.absolutePath,
+                "new",
                 dir.absolutePath,
                 "--no-interaction",
-                "--prefer-dist",
-                "--no-progress"
+                "--database=sqlite",
+                "--no-node",
+                "--no-boost"
             ),
             cwd = rt.sitesDir,
             extraEnv = mapOf("COMPOSER_PROCESS_TIMEOUT" to "1200"),
             onLine = { line ->
                 val clean = line.trimEnd()
                 onProgress(clean.trim().take(180))
-                rt.log.append("composer", clean)
+                rt.log.append("laravel", clean)
                 synchronized(tail) {
                     tail.addLast(clean)
                     if (tail.size > 60) tail.removeFirst()
@@ -71,7 +72,13 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
         )
         if (code != 0 || !File(dir, "public/index.php").exists()) {
             val details = synchronized(tail) { tail.joinToString("\n") }
-            throw RuntimeException("Composer create-project failed (exit $code)\n$details")
+            throw RuntimeException("laravel new failed (exit $code)\n$details")
+        }
+        val envFile = File(dir, ".env")
+        if (envFile.exists()) {
+            val text = envFile.readText()
+            val updated = text.replace(Regex("(?m)^APP_URL=.*"), "APP_URL=${site.url}")
+            if (updated != text) envFile.writeText(updated)
         }
         rt.log.append("create:${site.type.key}", "Site '${site.name}' created")
     }

@@ -51,6 +51,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _logText = MutableStateFlow("")
     val logText: StateFlow<String> = _logText.asStateFlow()
 
+    val runtime: RuntimeManager get() = rt
+
     val logPath: String get() = rt.log.path()
 
     val gitToken: String get() = git.token()

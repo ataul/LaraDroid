@@ -6,7 +6,7 @@ LaraDroid is an Android app that creates and runs Laravel (PHP), Go and Rust web
 
 - **Sites**: create a new site or clone a project from GitHub. Each site runs on its own local port. Start, stop, open in the browser, show logs and remove sites from the site card menu (three dots).
 - **Runtimes**: PHP + Composer (for Laravel), Go and Rust. They download from the Termux package repository and install inside the app storage.
-- **Laravel projects**: Composer creates a full Laravel project. Go and Rust sites use a small Laravel-style starter server.
+- **Laravel projects**: The Laravel installer (`laravel new`) creates a full Laravel project. Go and Rust sites use a small Laravel-style starter server.
 - **File manager**: browse the site folder, open and edit text files up to 1 MB, create and delete files.
 - **GitHub**: push and pull a site with a repository URL and an access token. You can also clone a repository when you create a site. The token is stored only on this device.
 - **Logs**: all actions and errors are saved in a log file. You can view, refresh, clear and copy the log. Error dialogs also have a Copy button and stay open until you close them.

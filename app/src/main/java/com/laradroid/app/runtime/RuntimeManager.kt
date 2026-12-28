@@ -27,6 +27,8 @@ class RuntimeManager(private val context: Context) {
     val certFile = File(prefix, "etc/tls/cert.pem")
     val phpIni = File(prefix, "etc/php.ini")
     val composerPhar = File(prefix, "bin/composer.phar")
+    val composerBin = File(prefix, "bin/composer")
+    val laravelBin = File(prefix, "bin/laravel")
     val log = AppLog(File(filesDir, "logs/laradroid.log"))
 
     init {
@@ -117,11 +119,7 @@ class RuntimeManager(private val context: Context) {
         writePhpIni()
         when (type) {
             RuntimeType.PHP -> {
-                downloadTo("https://getcomposer.org/download/latest-stable/composer.phar", composerPhar, null)
-                if (composerPhar.length() < 500_000) {
-                    composerPhar.delete()
-                    throw IllegalStateException("Composer download looks incomplete")
-                }
+                ensureLaravelInstaller(File(prefix, "bin/php").absolutePath)
             }
             RuntimeType.GO -> {
                 File(home, "go").mkdirs()
@@ -132,6 +130,49 @@ class RuntimeManager(private val context: Context) {
         }
         File(prefix, ".laradroid-${type.key}").writeText(version)
     }
+
+    /** Ensures Composer and the Laravel installer are available inside the prefix. */
+    @Synchronized
+    fun ensureLaravelInstaller(php: String = File(prefix, "bin/php").absolutePath) {
+        val installerProxy = File(home, ".composer/vendor/bin/laravel")
+        if (installerProxy.exists() && laravelBin.exists()) return
+        if (!composerPhar.exists() || composerPhar.length() < 500_000) {
+            downloadTo("https://getcomposer.org/download/latest-stable/composer.phar", composerPhar, null)
+            if (composerPhar.length() < 500_000) {
+                composerPhar.delete()
+                throw IllegalStateException("Composer download looks incomplete")
+            }
+        }
+        writeBinWrapper(composerBin, php, composerPhar)
+        log.append("install:php", "Installing laravel/installer…")
+        val code = runCommand(
+            command = listOf(
+                php,
+                composerPhar.absolutePath,
+                "global", "require", "laravel/installer",
+                "--no-interaction",
+                "--no-progress"
+            ),
+            cwd = home,
+            extraEnv = mapOf("COMPOSER_PROCESS_TIMEOUT" to "1200"),
+            onLine = { line -> log.append("composer", line.trimEnd()) }
+        )
+        if (code != 0 || !installerProxy.exists()) {
+            throw IllegalStateException("Could not install the Laravel installer (exit $code)")
+        }
+        writeBinWrapper(laravelBin, php, installerProxy)
+        log.append("install:php", "Laravel installer ready")
+    }
+
+    private fun writeBinWrapper(dest: File, php: String, target: File) {
+        dest.parentFile?.mkdirs()
+        dest.writeText(
+            "#!/system/bin/sh\nexec ${shQuote(php)} ${shQuote(target.absolutePath)} \"\$@\"\n"
+        )
+        dest.setExecutable(true)
+    }
+
+    private fun shQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     private fun writePhpIni() {
         val cert = certFile.absolutePath
@@ -183,6 +224,12 @@ class RuntimeManager(private val context: Context) {
             "CARGO_TARGET_I686_LINUX_ANDROID_LINKER" to "clang"
         )
         File(prefix, "lib/go").takeIf { it.isDirectory }?.let { map["GOROOT"] = it.absolutePath }
+        File(prefix, "libexec/git-core").takeIf { it.isDirectory }?.let {
+            map["GIT_EXEC_PATH"] = it.absolutePath
+        }
+        File(prefix, "share/git-core/templates").takeIf { it.isDirectory }?.let {
+            map["GIT_TEMPLATE_DIR"] = it.absolutePath
+        }
         File(prefix, "etc/tls/openssl.cnf").takeIf { it.exists() }?.let {
             map["OPENSSL_CONF"] = it.absolutePath
         }

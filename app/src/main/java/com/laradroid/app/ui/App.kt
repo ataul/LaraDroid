@@ -53,6 +53,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -110,6 +111,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     var showNewSite by remember { mutableStateOf(false) }
     var filesSite by remember { mutableStateOf<Site?>(null) }
     var gitSite by remember { mutableStateOf<Site?>(null) }
+    var terminalSite by remember { mutableStateOf<Site?>(null) }
     val snackbarHost = remember { SnackbarHostState() }
 
     LaunchedEffect(message) {
@@ -187,7 +189,8 @@ fun LaraDroidApp(vm: AppViewModel) {
                     onDelete = vm::deleteSite,
                     onNew = { showNewSite = true },
                     onFiles = { filesSite = it },
-                    onGit = { gitSite = it }
+                    onGit = { gitSite = it },
+                    onTerminal = { terminalSite = it }
                 )
             } else if (tab == 1) {
                 RuntimesScreen(
@@ -220,6 +223,10 @@ fun LaraDroidApp(vm: AppViewModel) {
 
     filesSite?.let { site ->
         FileManagerDialog(site) { filesSite = null }
+    }
+
+    terminalSite?.let { site ->
+        TerminalDialog(site, vm.runtime) { terminalSite = null }
     }
 
     gitSite?.let { site ->
@@ -264,7 +271,8 @@ private fun SitesScreen(
     onDelete: (Site) -> Unit,
     onNew: () -> Unit,
     onFiles: (Site) -> Unit,
-    onGit: (Site) -> Unit
+    onGit: (Site) -> Unit,
+    onTerminal: (Site) -> Unit
 ) {
     if (sites.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -307,7 +315,8 @@ private fun SitesScreen(
                 onStop = { onStop(site) },
                 onDelete = { onDelete(site) },
                 onFiles = { onFiles(site) },
-                onGit = { onGit(site) }
+                onGit = { onGit(site) },
+                onTerminal = { onTerminal(site) }
             )
         }
         Spacer(Modifier.height(72.dp))
@@ -322,7 +331,8 @@ private fun SiteCard(
     onStop: () -> Unit,
     onDelete: () -> Unit,
     onFiles: () -> Unit,
-    onGit: () -> Unit
+    onGit: () -> Unit,
+    onTerminal: () -> Unit
 ) {
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
@@ -359,6 +369,14 @@ private fun SiteCard(
                             onClick = {
                                 menuOpen = false
                                 onFiles()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Open terminal") },
+                            leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onTerminal()
                             }
                         )
                         DropdownMenuItem(
@@ -520,7 +538,7 @@ private data class RuntimeMeta(
 )
 
 private val RUNTIME_META = listOf(
-    RuntimeMeta(RuntimeType.PHP, "PHP + Composer", "Runs Laravel and other PHP sites. Composer creates Laravel projects.", "about 40 MB download"),
+    RuntimeMeta(RuntimeType.PHP, "PHP + Composer", "Runs Laravel and other PHP sites. The Laravel installer creates new Laravel projects.", "about 40 MB download"),
     RuntimeMeta(RuntimeType.GO, "Go toolchain", "Builds and runs Go web sites.", "about 130 MB download"),
     RuntimeMeta(RuntimeType.RUST, "Rust toolchain", "Builds and runs Rust web sites. Uses a lot of storage.", "about 230 MB download, over 1 GB extracted")
 )
@@ -600,11 +618,12 @@ private fun NewSiteDialog(
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(SiteType.LARAVEL_PHP) }
     var clone by remember { mutableStateOf(false) }
-    var repoUrl by remember { mutableStateOf("") }
+    var repoUrl by remember { mutableStateOf("https://github.com/") }
     var token by remember { mutableStateOf(initialToken) }
     val runtimeInfo = runtimes[type.runtime]
     val nameValid = name.trim().lowercase().matches(Regex("[a-z][a-z0-9-]{1,30}"))
-    val canCreate = nameValid && (!clone || repoUrl.isNotBlank())
+    val repoFilled = repoUrl.trim().length > "https://github.com/".length
+    val canCreate = nameValid && (!clone || repoFilled)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -672,7 +691,7 @@ private fun NewSiteDialog(
                             Text(option.label, style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 when (option) {
-                                    SiteType.LARAVEL_PHP -> "Full Laravel project via Composer"
+                                    SiteType.LARAVEL_PHP -> "Full Laravel project via laravel new"
                                     SiteType.GO -> "Laravel-style starter server in Go"
                                     SiteType.RUST -> "Laravel-style starter server in Rust"
                                 },
@@ -913,6 +932,18 @@ private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
                         )
                     }
                     if (editPath != null) {
+                        Surface(
+                            color = CodeEditorColors.BACKGROUND,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                CodeLanguage.forFile(editPath ?: "").label,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CodeEditorColors.PROMPT
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
                         Button(onClick = { saveFile() }, enabled = text != savedText) { Text("Save") }
                         Spacer(Modifier.width(4.dp))
                     }
@@ -1015,7 +1046,17 @@ private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
                         value = text,
                         onValueChange = { text = it },
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp)
+                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp),
+                        visualTransformation = remember(editPath) { syntaxHighlight(editPath ?: "") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = CodeEditorColors.TEXT,
+                            unfocusedTextColor = CodeEditorColors.TEXT,
+                            focusedContainerColor = CodeEditorColors.BACKGROUND,
+                            unfocusedContainerColor = CodeEditorColors.BACKGROUND,
+                            cursorColor = CodeEditorColors.CURSOR,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = CodeEditorColors.BORDER
+                        )
                     )
                 }
             }
