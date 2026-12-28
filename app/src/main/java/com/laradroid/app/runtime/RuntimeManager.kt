@@ -134,6 +134,7 @@ class RuntimeManager(private val context: Context) {
     /** Ensures Composer and the Laravel installer are available inside the prefix. */
     @Synchronized
     fun ensureLaravelInstaller(php: String = File(prefix, "bin/php").absolutePath) {
+        ensureBinWrappers(php)
         val installerProxy = File(home, ".composer/vendor/bin/laravel")
         if (installerProxy.exists() && laravelBin.exists()) return
         if (!composerPhar.exists() || composerPhar.length() < 500_000) {
@@ -164,15 +165,31 @@ class RuntimeManager(private val context: Context) {
         log.append("install:php", "Laravel installer ready")
     }
 
-    private fun writeBinWrapper(dest: File, php: String, target: File) {
-        dest.parentFile?.mkdirs()
-        dest.writeText(
-            "#!/system/bin/sh\nexec ${shQuote(php)} ${shQuote(target.absolutePath)} \"\$@\"\n"
-        )
-        dest.setExecutable(true)
+    /** Recreates missing local wrappers for Composer and the Laravel installer without downloading anything. */
+    @Synchronized
+    fun ensureBinWrappers(php: String = File(prefix, "bin/php").absolutePath) {
+        if (composerPhar.isFile && composerPhar.length() >= 500_000 && !composerBin.exists()) {
+            writeBinWrapper(composerBin, php, composerPhar)
+        }
+        val installerProxy = File(home, ".composer/vendor/bin/laravel")
+        if (installerProxy.isFile && !laravelBin.exists()) {
+            writeBinWrapper(laravelBin, php, installerProxy)
+        }
+        for (wrapper in listOf(composerBin, laravelBin)) {
+            if (wrapper.isFile && !wrapper.canExecute() && !wrapper.setExecutable(true)) {
+                wrapper.setExecutable(true, false)
+            }
+        }
     }
 
-    private fun shQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+    private fun writeBinWrapper(dest: File, php: String, target: File) {
+        dest.parentFile?.mkdirs()
+        if (dest.exists()) dest.delete()
+        dest.writeText(
+            "#!/system/bin/sh\nexec ${ShellScripts.quote(php)} ${ShellScripts.quote(target.absolutePath)} \"\$@\"\n"
+        )
+        if (!dest.setExecutable(true)) dest.setExecutable(true, false)
+    }
 
     private fun writePhpIni() {
         val cert = certFile.absolutePath

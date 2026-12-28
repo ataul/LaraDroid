@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -867,6 +868,8 @@ private fun BusyDialog(busy: BusyState) {
     )
 }
 
+private enum class NewEntryKind { FILE, FOLDER }
+
 @Composable
 private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
     val root = remember(site.id) { File(site.dir) }
@@ -875,7 +878,8 @@ private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var savedText by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf<String?>(null) }
-    var newName by remember { mutableStateOf<String?>(null) }
+    var newEntry by remember { mutableStateOf<NewEntryKind?>(null) }
+    var newName by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<String?>(null) }
     var version by remember { mutableStateOf(0) }
 
@@ -902,6 +906,40 @@ private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
             notice = "Saved"
         } catch (e: Exception) {
             notice = "Save failed: ${e.message}"
+        }
+    }
+
+    fun createEntry() {
+        val kind = newEntry ?: return
+        val name = newName.trim()
+        if (!FileTree.isValidName(name)) {
+            notice = "Invalid name."
+            return
+        }
+        val rel = FileTree.join(relDir, name)
+        val target = FileTree.resolve(root, rel)
+        when {
+            target == null -> notice = "Invalid name."
+            target.exists() -> notice = "A file or folder named '$name' already exists."
+            else -> runCatching {
+                if (kind == NewEntryKind.FOLDER) {
+                    if (!target.mkdirs()) throw IllegalStateException("mkdirs failed")
+                } else {
+                    target.parentFile?.mkdirs()
+                    target.writeText("")
+                }
+            }.onSuccess {
+                newEntry = null
+                newName = ""
+                version++
+                if (kind == NewEntryKind.FILE) {
+                    openFile(rel)
+                } else {
+                    notice = "Created folder '$name'"
+                }
+            }.onFailure {
+                notice = "Could not create ${if (kind == NewEntryKind.FOLDER) "folder" else "file"}: ${it.message}"
+            }
         }
     }
 
@@ -963,37 +1001,40 @@ private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
 
                 if (editPath == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { newName = ""; notice = null }) { Text("New file") }
-                        if (newName != null) {
+                    if (newEntry == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = {
+                                newEntry = NewEntryKind.FILE
+                                newName = ""
+                                notice = null
+                            }) { Text("New file") }
                             Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = {
+                                newEntry = NewEntryKind.FOLDER
+                                newName = ""
+                                notice = null
+                            }) { Text("New folder") }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
-                                value = newName ?: "",
+                                value = newName,
                                 onValueChange = { newName = it },
-                                label = { Text("File name") },
+                                label = { Text(if (newEntry == NewEntryKind.FOLDER) "Folder name" else "File name") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { createEntry() }),
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(Modifier.width(4.dp))
+                            TextButton(onClick = {
+                                newEntry = null
+                                newName = ""
+                                notice = null
+                            }) { Text("Cancel") }
                             TextButton(
-                                enabled = FileTree.isValidName(newName ?: ""),
-                                onClick = {
-                                    val name = (newName ?: "").trim()
-                                    val rel = FileTree.join(relDir, name)
-                                    val file = FileTree.resolve(root, rel)
-                                    if (file != null) {
-                                        runCatching {
-                                            file.parentFile?.mkdirs()
-                                            file.writeText("")
-                                        }.onSuccess {
-                                            newName = null
-                                            version++
-                                            openFile(rel)
-                                        }.onFailure { notice = "Could not create file: ${it.message}" }
-                                    } else {
-                                        notice = "Invalid file name."
-                                    }
-                                }
+                                enabled = FileTree.isValidName(newName),
+                                onClick = { createEntry() }
                             ) { Text("Create") }
                         }
                     }

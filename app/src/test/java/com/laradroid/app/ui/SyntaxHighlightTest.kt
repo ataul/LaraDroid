@@ -46,7 +46,8 @@ class SyntaxHighlightTest {
 
             val transform = syntaxHighlight(name)
             val transformed = transform.filter(AnnotatedString(code))
-            assertEquals(code, transformed.text)
+            assertEquals(code, transformed.text.text)
+            assertTrue(transformed.text.spanStyles.isNotEmpty())
             assertEquals(OffsetMapping.Identity, transformed.offsetMapping)
         }
     }
