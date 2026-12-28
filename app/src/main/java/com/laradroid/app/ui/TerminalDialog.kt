@@ -1,8 +1,10 @@
 package com.laradroid.app.ui
 
+import android.content.Context
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.view.KeyEvent as AndroidKeyEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,8 +57,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -74,6 +79,7 @@ import com.laradroid.app.model.Site
 import com.laradroid.app.runtime.RuntimeManager
 import com.laradroid.app.runtime.TerminalColors
 import com.laradroid.app.runtime.TerminalSession
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val TERMINAL_BG = Color(TerminalColors.BG)
@@ -85,7 +91,7 @@ private const val CURSOR_COLOR = 0xFFE5E5E5.toInt()
 private val DIM_TEXT = Color(0xFF9CA3AF)
 
 private val EXTRA_KEYS = listOf(
-    "ESC", "CTRL", "TAB", "HOME", "END", "PGUP", "PGDN", "←", "↓", "↑", "→", "|", "-", "/"
+    "ESC", "CTRL", "TAB", "HOME", "END", "PGUP", "PGDN", "←", "↓", "↑", "→", "|", "-", "/", "KEY"
 )
 
 /** Full-screen Termux-style shell for one site, opened from the site's three-dot menu. */
@@ -119,6 +125,25 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
     val scroll = rememberScrollState()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val view = LocalView.current
+    val context = LocalContext.current
+
+    // Android keeps focus on the hidden field after the Back key closes the keyboard,
+    // so show() alone does nothing. Drop focus, take it again, then ask the IME to open.
+    fun showKeyboard() {
+        focusManager.clearFocus()
+        scope.launch {
+            delay(60)
+            focusRequester.requestFocus()
+            keyboard?.show()
+            delay(120)
+            keyboard?.show()
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            val focused = view.findFocus() ?: view
+            imm?.showSoftInput(focused, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
 
     DisposableEffect(session) {
         session.start()
@@ -229,6 +254,10 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
             "→" -> moveCursor(1)
             "↑" -> historyUp()
             "↓" -> historyDown()
+            "KEY" -> {
+                showKeyboard()
+                return
+            }
             else -> insertKey(key)
         }
         focusRequester.requestFocus()
@@ -285,10 +314,7 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                         .background(TERMINAL_BG)
                         .verticalScroll(scroll)
                         .pointerInput(Unit) {
-                            detectTapGestures {
-                                focusRequester.requestFocus()
-                                keyboard?.show()
-                            }
+                            detectTapGestures { showKeyboard() }
                         }
                 ) {
                     val contentHeight = with(density) {
