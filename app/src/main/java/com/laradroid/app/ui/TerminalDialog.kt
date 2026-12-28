@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.view.KeyEvent as AndroidKeyEvent
+import android.view.View
+import android.view.ViewParent
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -39,6 +41,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laradroid.app.model.Site
 import com.laradroid.app.runtime.RuntimeManager
@@ -124,25 +129,12 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
     var ctrl by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val focusRequester = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
-    val view = LocalView.current
-    val context = LocalContext.current
+    // The dialog has its own focus, keyboard and view objects. The content inside
+    // Dialog sets this handler so it controls the dialog window, not the activity.
+    val ime = remember { ImeBridge() }
 
-    // Android keeps focus on the hidden field after the Back key closes the keyboard,
-    // so show() alone does nothing. Drop focus, take it again, then ask the IME to open.
     fun showKeyboard() {
-        focusManager.clearFocus()
-        scope.launch {
-            delay(60)
-            focusRequester.requestFocus()
-            keyboard?.show()
-            delay(120)
-            keyboard?.show()
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            val focused = view.findFocus() ?: view
-            imm?.showSoftInput(focused, InputMethodManager.SHOW_IMPLICIT)
-        }
+        ime.show?.invoke()
     }
 
     DisposableEffect(session) {
@@ -150,8 +142,8 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
         onDispose { session.cancel() }
     }
     LaunchedEffect(session) {
-        focusRequester.requestFocus()
-        keyboard?.show()
+        delay(200)
+        showKeyboard()
     }
     LaunchedEffect(scroll.maxValue, screen.revision) {
         scroll.scrollTo(scroll.maxValue)
@@ -270,6 +262,34 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        val dialogFocus = LocalFocusManager.current
+        val dialogKeyboard = LocalSoftwareKeyboardController.current
+        val dialogView = LocalView.current
+        val dialogContext = LocalContext.current
+
+        // Android keeps focus on the hidden field after the Back key closes the keyboard,
+        // so show() alone does nothing. Drop focus, take it again, then ask the IME to open.
+        DisposableEffect(Unit) {
+            ime.show = {
+                dialogFocus.clearFocus()
+                scope.launch {
+                    delay(50)
+                    focusRequester.requestFocus()
+                    delay(50)
+                    dialogKeyboard?.show()
+                    val window = dialogView.dialogWindow()
+                    if (window != null) {
+                        WindowInsetsControllerCompat(window, window.decorView)
+                            .show(WindowInsetsCompat.Type.ime())
+                    }
+                    val imm = dialogContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    val focused = dialogView.findFocus() ?: dialogView
+                    imm?.showSoftInput(focused, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+            onDispose { ime.show = null }
+        }
+
         Surface(Modifier.fillMaxSize(), color = TERMINAL_BG) {
             Column(Modifier.fillMaxSize().imePadding()) {
                 Row(
@@ -477,6 +497,20 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/** Shows the soft keyboard of the dialog window. */
+private class ImeBridge {
+    var show: (() -> Unit)? = null
+}
+
+private fun View.dialogWindow(): android.view.Window? {
+    var parent: ViewParent? = this.parent
+    while (parent != null) {
+        if (parent is DialogWindowProvider) return parent.window
+        parent = parent.parent
+    }
+    return null
 }
 
 /** Returns the character that was added at the cursor, if exactly one was added. */
