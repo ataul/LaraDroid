@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -39,6 +40,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -82,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.laradroid.app.R
 import com.laradroid.app.file.FileTree
 import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
@@ -322,6 +327,7 @@ private fun SiteCard(
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -330,18 +336,48 @@ private fun SiteCard(
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                RuntimeLogo(site.type.runtime)
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(site.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "${site.type.label} · ${site.url}",
+                        site.url,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 StatusBadge(state)
-                IconButton(onClick = { confirmDelete = true }) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete site", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Site menu", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Files") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onFiles()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("GitHub") },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onGit()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Remove", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                menuOpen = false
+                                confirmDelete = true
+                            }
+                        )
+                    }
                 }
             }
 
@@ -397,21 +433,8 @@ private fun SiteCard(
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onFiles) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Files")
-                }
-                TextButton(onClick = onGit) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("GitHub")
-                }
-            }
-
             if (state.logs.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
                 Spacer(Modifier.height(4.dp))
                 TextButton(onClick = { showLogs = !showLogs }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                     Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -454,6 +477,21 @@ private fun SiteCard(
             }
         )
     }
+}
+
+@Composable
+private fun RuntimeLogo(type: RuntimeType) {
+    val (iconRes, color) = when (type) {
+        RuntimeType.PHP -> R.drawable.ic_runtime_php to Color(0xFF777BB4)
+        RuntimeType.GO -> R.drawable.ic_runtime_go to Color(0xFF00ADD8)
+        RuntimeType.RUST -> R.drawable.ic_runtime_rust to Color(0xFF1F1F1F)
+    }
+    Icon(
+        painterResource(iconRes),
+        contentDescription = type.label,
+        tint = color,
+        modifier = Modifier.size(26.dp)
+    )
 }
 
 @Composable
