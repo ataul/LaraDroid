@@ -718,7 +718,14 @@ private fun NewSiteDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(name.trim().lowercase(), type, repoUrl.trim(), token.trim()) },
+                onClick = {
+                    onCreate(
+                        name.trim().lowercase(),
+                        type,
+                        if (clone) repoUrl.trim() else "",
+                        if (clone) token.trim() else ""
+                    )
+                },
                 enabled = canCreate
             ) { Text(if (clone) "Clone" else "Create") }
         },
