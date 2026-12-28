@@ -13,6 +13,7 @@ import com.laradroid.app.runtime.RuntimeManager
 import com.laradroid.app.site.ProjectCreator
 import com.laradroid.app.site.ServerManager
 import com.laradroid.app.site.ServerState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +62,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         _sites.value = store.load()
         refreshRuntimes()
+        viewModelScope.launch(Dispatchers.IO) { rt.ensureShellFix() }
     }
 
     fun refreshRuntimes() {
@@ -133,6 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             try {
+                rt.ensureShellFix()
                 val port = nextPort()
                 val newSite = Site(
                     id = slug,

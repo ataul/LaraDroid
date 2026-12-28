@@ -68,7 +68,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -675,6 +677,8 @@ private fun ErrorDialog(
     onViewLog: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = {},
         title = { Text("Error") },
@@ -702,7 +706,13 @@ private fun ErrorDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss) { Text("Close") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(message))
+                    copied = true
+                }) { Text(if (copied) "Copied" else "Copy") }
+                Button(onClick = onDismiss) { Text("Close") }
+            }
         },
         dismissButton = {
             TextButton(onClick = onViewLog) { Text("View log") }
@@ -717,11 +727,23 @@ private fun LogsScreen(
     onRefresh: () -> Unit,
     onClear: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Log file", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = onRefresh) { Text("Refresh") }
+            TextButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(logText))
+                    copied = true
+                },
+                enabled = logText.isNotBlank()
+            ) { Text(if (copied) "Copied" else "Copy") }
+            TextButton(onClick = {
+                copied = false
+                onRefresh()
+            }) { Text("Refresh") }
             TextButton(onClick = onClear) { Text("Clear") }
         }
         Text(

@@ -79,8 +79,33 @@ class RuntimeManager(private val context: Context) {
                 deb.delete()
                 done += pkg.size
             }
+            fixShellPaths()
             packages.first { it.name == roots.first() }.version
         }
+
+    /** Patches already installed runtimes (from older app versions). Safe to call often. */
+    @Synchronized
+    fun ensureShellFix() {
+        val marker = File(prefix, ".laradroid-shellfix-1")
+        if (marker.exists()) return
+        try {
+            val changed = ShellPathFixer.patch(prefix)
+            marker.writeText("ok")
+            if (changed > 0) log.append("runtime", "Fixed shell path in $changed files")
+        } catch (e: Exception) {
+            log.append("runtime", "Shell path fix failed: ${e.message}")
+        }
+    }
+
+    private fun fixShellPaths() {
+        try {
+            val changed = ShellPathFixer.patch(prefix)
+            File(prefix, ".laradroid-shellfix-1").writeText("ok")
+            if (changed > 0) log.append("runtime", "Fixed shell path in $changed files")
+        } catch (e: Exception) {
+            log.append("runtime", "Shell path fix failed: ${e.message}")
+        }
+    }
 
     private fun postInstall(type: RuntimeType, version: String) {
         if (!certFile.exists()) {
@@ -117,7 +142,7 @@ class RuntimeManager(private val context: Context) {
             date.timezone = UTC
             display_errors = On
             error_reporting = E_ALL
-            variables_order = "GPCS"
+            variables_order = "EGPCS"
             openssl.cafile = "$cert"
             curl.cainfo = "$cert"
             opcache.enable_cli = 0
