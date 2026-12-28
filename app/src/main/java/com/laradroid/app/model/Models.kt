@@ -26,6 +26,27 @@ data class RuntimeInfo(
     val version: String? = null
 )
 
+enum class PhpVersionSource(val key: String, val label: String) {
+    TERMUX("termux", "Termux"),
+    IMPORTED("imported", "Imported"),
+    CUSTOM_URL("url", "Custom URL");
+
+    companion object {
+        fun fromKey(key: String?): PhpVersionSource =
+            entries.firstOrNull { it.key == key } ?: IMPORTED
+    }
+}
+
+data class PhpVersionInfo(
+    val id: String,
+    val label: String,
+    val version: String,
+    val source: PhpVersionSource,
+    val binaryPath: String,
+    val rootDir: String?,
+    val active: Boolean
+)
+
 data class Site(
     val id: String,
     val name: String,

@@ -1,9 +1,12 @@
 package com.laradroid.app.ui
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.laradroid.app.git.GitManager
+import com.laradroid.app.model.PhpVersionInfo
 import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
 import com.laradroid.app.model.Site
@@ -39,6 +42,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _runtimes = MutableStateFlow<Map<RuntimeType, RuntimeInfo>>(emptyMap())
     val runtimes: StateFlow<Map<RuntimeType, RuntimeInfo>> = _runtimes.asStateFlow()
 
+    private val _phpVersions = MutableStateFlow<List<PhpVersionInfo>>(emptyList())
+    val phpVersions: StateFlow<List<PhpVersionInfo>> = _phpVersions.asStateFlow()
+
     private val _busy = MutableStateFlow<BusyState?>(null)
     val busy: StateFlow<BusyState?> = _busy.asStateFlow()
 
@@ -55,6 +61,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val logPath: String get() = rt.log.path()
 
+    val phpIniPath: String get() = rt.phpIni.absolutePath
+
     val gitToken: String get() = git.token()
 
     fun gitRemote(site: Site): String = git.remoteUrl(site)
@@ -64,11 +72,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         _sites.value = store.load()
         refreshRuntimes()
-        viewModelScope.launch(Dispatchers.IO) { rt.ensureShellFix() }
+        viewModelScope.launch(Dispatchers.IO) {
+            rt.ensureShellFix()
+            rt.ensurePhpIni()
+        }
     }
 
     fun refreshRuntimes() {
         _runtimes.value = RuntimeType.entries.associateWith { rt.info(it) }
+        _phpVersions.value = rt.listPhpVersions()
     }
 
     fun clearMessage() {
@@ -86,6 +98,112 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearLog() {
         rt.log.clear()
         refreshLog()
+    }
+
+    fun readPhpIni(): String = rt.readPhpIni()
+
+    fun savePhpIni(content: String) {
+        try {
+            rt.savePhpIni(content)
+            _message.value = "Saved php.ini. Restart running PHP sites to apply."
+        } catch (e: Exception) {
+            _error.value = "Could not save php.ini.\n\n${e.message ?: e}"
+        }
+    }
+
+    fun resetPhpIni(): String {
+        return try {
+            val content = rt.resetPhpIni()
+            _message.value = "Reset php.ini to defaults"
+            content
+        } catch (e: Exception) {
+            _error.value = "Could not reset php.ini.\n\n${e.message ?: e}"
+            rt.defaultPhpIniContent()
+        }
+    }
+
+    fun selectPhpVersion(id: String) {
+        try {
+            val selected = rt.selectPhpVersion(id)
+            refreshRuntimes()
+            val runningPhp = _sites.value.any { site ->
+                site.type == SiteType.LARAVEL_PHP && server.states.value[site.id]?.running == true
+            }
+            _message.value = if (runningPhp) {
+                "Active PHP set to ${selected.label}. Restart running PHP sites to use it."
+            } else {
+                "Active PHP set to ${selected.label}"
+            }
+        } catch (e: Exception) {
+            _error.value = "Could not switch PHP version.\n\n${e.message ?: e}"
+        }
+    }
+
+    fun deletePhpVersion(id: String) {
+        try {
+            rt.deletePhpVersion(id)
+            refreshRuntimes()
+            _message.value = "Removed PHP version"
+        } catch (e: Exception) {
+            _error.value = "Could not remove PHP version.\n\n${e.message ?: e}"
+        }
+    }
+
+    fun importPhpArchive(uri: Uri, label: String?) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            var failure: String? = null
+            try {
+                val app = getApplication<Application>()
+                val fileName = queryDisplayName(app, uri) ?: "php-package.deb"
+                _busy.value = BusyState("Importing PHP version", "Opening $fileName…")
+                val input = app.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Could not open selected file.")
+                val installed = rt.installPhpFromStream(input, fileName, label) { msg, pct ->
+                    _busy.value = BusyState("Importing PHP version", msg, pct)
+                }
+                _message.value = "Installed and selected ${installed.label}"
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("install:php", "FAILED to import PHP archive: $details")
+                failure = "Could not import PHP package.\n\n$details"
+            } finally {
+                _busy.value = null
+                refreshRuntimes()
+                failure?.let { _error.value = it }
+            }
+        }
+    }
+
+    fun installPhpFromUrl(url: String, label: String?) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            var failure: String? = null
+            try {
+                _busy.value = BusyState("Installing PHP version", "Preparing download…")
+                val installed = rt.installPhpFromUrl(url, label) { msg, pct ->
+                    _busy.value = BusyState("Installing PHP version", msg, pct)
+                }
+                _message.value = "Installed and selected ${installed.label}"
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("install:php", "FAILED to install PHP from URL: $details")
+                failure = "Could not install PHP from URL.\n\n$details"
+            } finally {
+                _busy.value = null
+                refreshRuntimes()
+                failure?.let { _error.value = it }
+            }
+        }
+    }
+
+    private fun queryDisplayName(app: Application, uri: Uri): String? {
+        return runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
     }
 
     fun installRuntime(type: RuntimeType) {

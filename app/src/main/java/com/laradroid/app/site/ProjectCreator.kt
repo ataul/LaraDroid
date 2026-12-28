@@ -43,7 +43,8 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
 
     private fun createLaravel(site: Site, dir: File, onProgress: (String) -> Unit) {
         val tail = ArrayDeque<String>()
-        val php = File(rt.prefix, "bin/php").absolutePath
+        rt.ensurePhpIni()
+        val php = rt.phpBin.absolutePath
         rt.ensureLaravelInstaller(php)
         onProgress("Running laravel new…")
         rt.log.append("create:${site.type.key}", "Creating site '${site.name}' in ${dir.absolutePath}")

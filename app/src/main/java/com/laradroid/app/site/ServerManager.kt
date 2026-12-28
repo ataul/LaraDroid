@@ -65,12 +65,16 @@ class ServerManager(private val rt: RuntimeManager) {
 
                 val env = mapOf("PORT" to site.port.toString(), "ADDR" to "127.0.0.1:${site.port}")
                 val command: List<String> = when (site.type) {
-                    SiteType.LARAVEL_PHP -> listOf(
-                        File(rt.prefix, "bin/php").absolutePath,
-                        "artisan", "serve",
-                        "--host=127.0.0.1",
-                        "--port=${site.port}"
-                    )
+                    SiteType.LARAVEL_PHP -> {
+                        rt.ensurePhpIni()
+                        listOf(
+                            rt.phpBin.absolutePath,
+                            "artisan", "serve",
+                            "--host=127.0.0.1",
+                            "--port=${site.port}",
+                            "--no-reload"
+                        )
+                    }
 
                     SiteType.GO -> {
                         log("Building Go app…")

@@ -2,11 +2,14 @@ package com.laradroid.app.runtime
 
 import android.content.Context
 import android.os.Build
+import com.laradroid.app.model.PhpVersionInfo
+import com.laradroid.app.model.PhpVersionSource
 import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.GZIPInputStream
@@ -24,20 +27,32 @@ class RuntimeManager(private val context: Context) {
     val tmp = File(filesDir, "tmp")
     val sitesDir = File(filesDir, "sites")
     val cacheDir = File(context.cacheDir, "debs")
+    val phpVersionsDir = File(filesDir, "php-versions")
     val certFile = File(prefix, "etc/tls/cert.pem")
     val phpIni = File(prefix, "etc/php.ini")
     val composerPhar = File(prefix, "bin/composer.phar")
     val composerBin = File(prefix, "bin/composer")
     val laravelBin = File(prefix, "bin/laravel")
     val log = AppLog(File(filesDir, "logs/laradroid.log"))
+    val phpVersions = PhpVersionManager(phpVersionsDir, prefix)
+
+    val phpBin: File get() = phpVersions.activeBinary()
 
     init {
-        listOf(prefix, home, tmp, sitesDir, cacheDir, File(prefix, "etc/tls")).forEach { it.mkdirs() }
+        listOf(prefix, home, tmp, sitesDir, cacheDir, phpVersionsDir, File(prefix, "etc/tls")).forEach {
+            it.mkdirs()
+        }
     }
 
     fun arch(): String = TermuxRepo.archFor(Build.SUPPORTED_ABIS.toList())
 
     fun info(type: RuntimeType): RuntimeInfo {
+        if (type == RuntimeType.PHP) {
+            val active = phpVersions.activeVersion()
+            if (active != null && File(active.binaryPath).isFile) {
+                return RuntimeInfo(type, true, active.version)
+            }
+        }
         val marker = File(prefix, ".laradroid-${type.key}")
         val installed = marker.exists() && binaryFor(type).exists()
         return RuntimeInfo(type, installed, if (installed) marker.readText().trim().ifEmpty { null } else null)
@@ -116,24 +131,28 @@ class RuntimeManager(private val context: Context) {
                 certFile.outputStream().use { out -> input.copyTo(out) }
             }
         }
-        writePhpIni()
+        tmp.mkdirs()
+        ensurePhpIni()
         when (type) {
             RuntimeType.PHP -> {
-                ensureLaravelInstaller(File(prefix, "bin/php").absolutePath)
+                File(prefix, ".laradroid-php").writeText(version)
+                runCatching { phpVersions.selectVersion(PhpVersionManager.TERMUX_ID) }
+                ensureLaravelInstaller(phpBin.absolutePath)
             }
             RuntimeType.GO -> {
                 File(home, "go").mkdirs()
+                File(prefix, ".laradroid-${type.key}").writeText(version)
             }
             RuntimeType.RUST -> {
                 File(home, ".cargo").mkdirs()
+                File(prefix, ".laradroid-${type.key}").writeText(version)
             }
         }
-        File(prefix, ".laradroid-${type.key}").writeText(version)
     }
 
     /** Ensures Composer and the Laravel installer are available inside the prefix. */
     @Synchronized
-    fun ensureLaravelInstaller(php: String = File(prefix, "bin/php").absolutePath) {
+    fun ensureLaravelInstaller(php: String = phpBin.absolutePath) {
         ensureBinWrappers(php)
         val installerProxy = File(home, ".composer/vendor/bin/laravel")
         if (installerProxy.exists() && laravelBin.exists()) return
@@ -167,14 +186,14 @@ class RuntimeManager(private val context: Context) {
 
     /** Recreates missing local wrappers for Composer and the Laravel installer without downloading anything. */
     @Synchronized
-    fun ensureBinWrappers(php: String = File(prefix, "bin/php").absolutePath) {
+    fun ensureBinWrappers(php: String = phpBin.absolutePath) {
         if (composerPhar.isFile && composerPhar.length() >= 500_000 &&
-            !isWrapperFor(composerBin, composerPhar.name)
+            !isWrapperFor(composerBin, php, composerPhar.name)
         ) {
             writeBinWrapper(composerBin, php, composerPhar)
         }
         val installerProxy = File(home, ".composer/vendor/bin/laravel")
-        if (installerProxy.isFile && !isWrapperFor(laravelBin, installerProxy.absolutePath)) {
+        if (installerProxy.isFile && !isWrapperFor(laravelBin, php, installerProxy.absolutePath)) {
             writeBinWrapper(laravelBin, php, installerProxy)
         }
         for (wrapper in listOf(composerBin, laravelBin)) {
@@ -184,8 +203,11 @@ class RuntimeManager(private val context: Context) {
         }
     }
 
-    private fun isWrapperFor(wrapper: File, target: String): Boolean =
-        wrapper.isFile && runCatching { wrapper.readText().contains(target) }.getOrDefault(false)
+    private fun isWrapperFor(wrapper: File, php: String, target: String): Boolean {
+        if (!wrapper.isFile) return false
+        val text = runCatching { wrapper.readText() }.getOrDefault("")
+        return text.contains(ShellScripts.quote(php)) && text.contains(target)
+    }
 
     private fun writeBinWrapper(dest: File, php: String, target: File) {
         dest.parentFile?.mkdirs()
@@ -196,31 +218,219 @@ class RuntimeManager(private val context: Context) {
         if (!dest.setExecutable(true)) dest.setExecutable(true, false)
     }
 
+    private val phpIniMigrationMarker get() = File(prefix, ".laradroid-phpini-opcache-1")
+
+    fun defaultPhpIniContent(): String =
+        PhpIni.defaultContent(certFile.absolutePath, tmp.absolutePath)
+
     private fun writePhpIni() {
-        val cert = certFile.absolutePath
+        tmp.mkdirs()
         phpIni.parentFile?.mkdirs()
-        phpIni.writeText(
-            """
-            memory_limit = 512M
-            date.timezone = UTC
-            display_errors = On
-            error_reporting = E_ALL
-            variables_order = "EGPCS"
-            openssl.cafile = "$cert"
-            curl.cainfo = "$cert"
-            opcache.enable_cli = 0
-            """.trimIndent() + "\n"
-        )
+        phpIni.writeText(defaultPhpIniContent())
+        phpIniMigrationMarker.writeText("ok")
     }
 
+    /** Creates php.ini if missing or runs the one-time OPcache/temp-dir migration for existing installs. */
+    @Synchronized
+    fun ensurePhpIni() {
+        tmp.mkdirs()
+        if (!phpIni.exists()) {
+            writePhpIni()
+            return
+        }
+        if (phpIniMigrationMarker.exists()) return
+        try {
+            val current = phpIni.readText()
+            val updated = PhpIni.ensureSafeDefaults(current, tmp.absolutePath, certFile.absolutePath)
+            if (updated != current) {
+                phpIni.writeText(updated)
+                log.append("runtime", "Updated php.ini with OPcache and temp directory defaults")
+            }
+            phpIniMigrationMarker.writeText("ok")
+        } catch (e: Exception) {
+            log.append("runtime", "php.ini migration failed: ${e.message}")
+        }
+    }
+
+    fun readPhpIni(): String {
+        ensurePhpIni()
+        return phpIni.readText()
+    }
+
+    @Synchronized
+    fun savePhpIni(content: String) {
+        tmp.mkdirs()
+        phpIni.parentFile?.mkdirs()
+        phpIni.writeText(content)
+        phpIniMigrationMarker.writeText("ok")
+        log.append("runtime", "Saved php.ini (${content.length} chars)")
+    }
+
+    @Synchronized
+    fun resetPhpIni(): String {
+        writePhpIni()
+        log.append("runtime", "Reset php.ini to defaults")
+        return phpIni.readText()
+    }
+
+    fun listPhpVersions(): List<PhpVersionInfo> = phpVersions.listVersions()
+
+    @Synchronized
+    fun selectPhpVersion(id: String): PhpVersionInfo {
+        val selected = phpVersions.selectVersion(id)
+        ensureBinWrappers(selected.binaryPath)
+        log.append("runtime", "Switched active PHP version to ${selected.label}")
+        return selected
+    }
+
+    @Synchronized
+    fun deletePhpVersion(id: String) {
+        phpVersions.deleteVersion(id)
+        ensureBinWrappers(phpBin.absolutePath)
+        log.append("runtime", "Removed custom PHP version: $id")
+    }
+
+    suspend fun installPhpFromStream(
+        input: InputStream,
+        fileName: String,
+        label: String?,
+        activate: Boolean = true,
+        onProgress: (String, Int?) -> Unit
+    ): PhpVersionInfo = withContext(Dispatchers.IO) {
+        cacheDir.mkdirs()
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]+"), "_").ifBlank { "php-package.deb" }
+        val tempFile = File(cacheDir, "import-$safeName")
+        try {
+            onProgress("Copying $safeName…", null)
+            input.use { src ->
+                tempFile.outputStream().use { out -> src.copyTo(out, 64 * 1024) }
+            }
+            onProgress("Extracting $safeName…", 60)
+            var installed = phpVersions.installFromArchive(tempFile, label, PhpVersionSource.IMPORTED)
+            installed = maybeRefineDetectedVersion(installed, label)
+            if (activate) selectPhpVersion(installed.id)
+            log.append("install:php", "Imported PHP version ${installed.label}")
+            onProgress("Installed", 100)
+            if (activate) installed.copy(active = true) else installed
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    suspend fun installPhpFromUrl(
+        rawUrl: String,
+        label: String?,
+        activate: Boolean = true,
+        onProgress: (String, Int?) -> Unit
+    ): PhpVersionInfo = withContext(Dispatchers.IO) {
+        val url = rawUrl.trim()
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            throw IllegalArgumentException("URL must start with https:// or http://")
+        }
+        val lower = url.substringBefore('?').lowercase()
+        val isArchive = listOf(".deb", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar").any { lower.endsWith(it) }
+
+        var installed = if (isArchive) {
+            val fileName = url.substringBefore('?').substringAfterLast('/').ifBlank { "php-package.deb" }
+            val tempFile = File(cacheDir, "url-$fileName")
+            try {
+                onProgress("Downloading $fileName…", 20)
+                downloadTo(url, tempFile, null)
+                onProgress("Extracting $fileName…", 70)
+                phpVersions.installFromArchive(tempFile, label, PhpVersionSource.CUSTOM_URL)
+            } finally {
+                tempFile.delete()
+            }
+        } else {
+            val repoBase = if (lower.endsWith("packages.gz")) {
+                url.substringBefore("/dists/").trimEnd('/') + "/"
+            } else {
+                url.trimEnd('/') + "/"
+            }
+            val indexUrl = if (lower.endsWith("packages.gz")) {
+                url
+            } else {
+                "${repoBase}dists/stable/main/binary-${arch()}/Packages.gz"
+            }
+            onProgress("Loading package list…", null)
+            val conn = openConnection(indexUrl)
+            val index = GZIPInputStream(conn.inputStream).use { TermuxRepo.parseIndex(it) }
+                .associateBy { it.name }
+            val packages = TermuxRepo.resolve(index, listOf("php"))
+            val total = packages.sumOf { it.size }.coerceAtLeast(1L)
+            var done = 0L
+            val staging = phpVersions.createStagingDir()
+            try {
+                cacheDir.mkdirs()
+                for (pkg in packages) {
+                    val deb = File(cacheDir, "custom-${pkg.name}.deb")
+                    val pct = ((done * 100) / total).toInt().coerceIn(0, 95)
+                    onProgress("Downloading ${pkg.name} ${pkg.version}…", pct)
+                    downloadTo(repoBase + pkg.filename, deb, pkg.size.takeIf { it > 0 })
+                    onProgress("Extracting ${pkg.name}…", pct)
+                    DebExtractor.extract(deb, staging)
+                    deb.delete()
+                    done += pkg.size
+                }
+                val phpPkg = packages.first { it.name == "php" }
+                phpVersions.finalizeStaging(staging, "php_${phpPkg.version}.deb", label, PhpVersionSource.CUSTOM_URL)
+            } catch (e: Exception) {
+                staging.deleteRecursively()
+                throw e
+            }
+        }
+
+        installed = maybeRefineDetectedVersion(installed, label)
+        if (activate) selectPhpVersion(installed.id)
+        log.append("install:php", "Installed PHP version ${installed.label} from $url")
+        onProgress("Installed", 100)
+        if (activate) installed.copy(active = true) else installed
+    }
+
+    private fun maybeRefineDetectedVersion(info: PhpVersionInfo, labelInput: String?): PhpVersionInfo {
+        if (!labelInput.isNullOrBlank()) return info
+        val detected = probePhpVersion(File(info.binaryPath), info.rootDir?.let { File(it, "lib") })
+            ?: return info
+        if (detected == info.version) return info
+        return runCatching { phpVersions.updateVersionMetadata(info.id, detected) }.getOrDefault(info)
+    }
+
+    private fun probePhpVersion(phpExe: File, libDir: File?): String? = runCatching {
+        val pb = ProcessBuilder(phpExe.absolutePath, "-r", "echo PHP_VERSION;")
+            .redirectErrorStream(true)
+        val envMap = env()
+        val baseLib = File(prefix, "lib").absolutePath
+        pb.environment().putAll(envMap)
+        if (libDir != null && libDir.isDirectory) {
+            pb.environment()["LD_LIBRARY_PATH"] = "${libDir.absolutePath}:$baseLib"
+        }
+        val proc = pb.start()
+        val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+        val code = proc.waitFor()
+        if (code == 0 && Regex("^\\d+\\.\\d+(?:\\.\\d+)?").containsMatchIn(out)) out else null
+    }.getOrNull()
+
     fun env(extra: Map<String, String> = emptyMap()): Map<String, String> {
-        val bin = File(prefix, "bin").absolutePath
-        val lib = File(prefix, "lib").absolutePath
+        val prefixBin = File(prefix, "bin").absolutePath
+        val prefixLib = File(prefix, "lib").absolutePath
+        val activePhpRoot = phpVersions.activeRootDir()
+        val path = buildList {
+            if (activePhpRoot != null) add(File(activePhpRoot, "bin").absolutePath)
+            add(prefixBin)
+            add("/system/bin")
+            add("/system/xbin")
+        }.joinToString(":")
+        val ldLibPath = buildList {
+            val customLib = activePhpRoot?.let { File(it, "lib") }?.takeIf { it.isDirectory }
+            if (customLib != null) add(customLib.absolutePath)
+            add(prefixLib)
+        }.joinToString(":")
+
         val map = mutableMapOf(
             "HOME" to home.absolutePath,
             "PREFIX" to prefix.absolutePath,
-            "PATH" to "$bin:/system/bin:/system/xbin",
-            "LD_LIBRARY_PATH" to lib,
+            "PATH" to path,
+            "LD_LIBRARY_PATH" to ldLibPath,
             "TMPDIR" to tmp.absolutePath,
             "PHPRC" to phpIni.absolutePath,
             "PHP_INI_SCAN_DIR" to "",

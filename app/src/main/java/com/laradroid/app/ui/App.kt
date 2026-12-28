@@ -2,11 +2,15 @@ package com.laradroid.app.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,7 +28,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -90,6 +96,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laradroid.app.R
 import com.laradroid.app.file.FileTree
+import com.laradroid.app.model.PhpVersionInfo
+import com.laradroid.app.model.PhpVersionSource
 import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
 import com.laradroid.app.model.Site
@@ -102,6 +110,7 @@ import java.io.File
 fun LaraDroidApp(vm: AppViewModel) {
     val sites by vm.sites.collectAsStateWithLifecycle()
     val runtimes by vm.runtimes.collectAsStateWithLifecycle()
+    val phpVersions by vm.phpVersions.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
@@ -110,6 +119,8 @@ fun LaraDroidApp(vm: AppViewModel) {
 
     var tab by remember { mutableStateOf(0) }
     var showNewSite by remember { mutableStateOf(false) }
+    var showPhpIniEditor by remember { mutableStateOf(false) }
+    var showPhpVersions by remember { mutableStateOf(false) }
     var filesSite by remember { mutableStateOf<Site?>(null) }
     var gitSite by remember { mutableStateOf<Site?>(null) }
     var terminalSite by remember { mutableStateOf<Site?>(null) }
@@ -196,7 +207,11 @@ fun LaraDroidApp(vm: AppViewModel) {
             } else if (tab == 1) {
                 RuntimesScreen(
                     runtimes = runtimes,
+                    phpVersions = phpVersions,
                     onInstall = vm::installRuntime,
+                    onSelectPhpVersion = vm::selectPhpVersion,
+                    onManagePhpVersions = { showPhpVersions = true },
+                    onEditPhpIni = { showPhpIniEditor = true },
                     onRefresh = vm::refreshRuntimes
                 )
             } else {
@@ -219,6 +234,31 @@ fun LaraDroidApp(vm: AppViewModel) {
                 showNewSite = false
                 vm.createSite(name, type, url, token)
             }
+        )
+    }
+
+    if (showPhpIniEditor) {
+        PhpIniEditorDialog(
+            path = vm.phpIniPath,
+            initialText = remember(showPhpIniEditor) { vm.readPhpIni() },
+            onSave = vm::savePhpIni,
+            onReset = vm::resetPhpIni,
+            onDismiss = { showPhpIniEditor = false }
+        )
+    }
+
+    if (showPhpVersions) {
+        PhpVersionsDialog(
+            versions = phpVersions,
+            onSelect = vm::selectPhpVersion,
+            onDelete = vm::deletePhpVersion,
+            onImportArchive = { uri, label ->
+                vm.importPhpArchive(uri, label)
+            },
+            onInstallFromUrl = { url, label ->
+                vm.installPhpFromUrl(url, label)
+            },
+            onDismiss = { showPhpVersions = false }
         )
     }
 
@@ -544,13 +584,20 @@ private val RUNTIME_META = listOf(
     RuntimeMeta(RuntimeType.RUST, "Rust toolchain", "Builds and runs Rust web sites. Uses a lot of storage.", "about 230 MB download, over 1 GB extracted")
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RuntimesScreen(
     runtimes: Map<RuntimeType, RuntimeInfo>,
+    phpVersions: List<PhpVersionInfo>,
     onInstall: (RuntimeType) -> Unit,
+    onSelectPhpVersion: (String) -> Unit,
+    onManagePhpVersions: () -> Unit,
+    onEditPhpIni: () -> Unit,
     onRefresh: () -> Unit
 ) {
     val scroll = rememberScrollState()
+    var phpMenuOpen by remember { mutableStateOf(false) }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -562,6 +609,7 @@ private fun RuntimesScreen(
         )
         RUNTIME_META.forEach { meta ->
             val info = runtimes[meta.type]
+            val activePhp = if (meta.type == RuntimeType.PHP) phpVersions.firstOrNull { it.active } else null
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -592,14 +640,87 @@ private fun RuntimesScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        if (info?.installed == true) "Version ${info.version ?: "unknown"}"
-                        else "Not installed · ${meta.sizeHint}",
+                        if (meta.type == RuntimeType.PHP && activePhp != null) {
+                            "Active: ${activePhp.label}"
+                        } else if (info?.installed == true) {
+                            "Version ${info.version ?: "unknown"}"
+                        } else {
+                            "Not installed · ${meta.sizeHint}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (meta.type == RuntimeType.PHP && phpVersions.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Box {
+                            OutlinedButton(
+                                onClick = { phpMenuOpen = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = activePhp?.label ?: "Select PHP version",
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1
+                                )
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = "Select PHP version")
+                            }
+                            DropdownMenu(
+                                expanded = phpMenuOpen,
+                                onDismissRequest = { phpMenuOpen = false }
+                            ) {
+                                phpVersions.forEach { ver ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(ver.label, fontWeight = if (ver.active) FontWeight.SemiBold else FontWeight.Normal)
+                                                Text(
+                                                    ver.source.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            if (ver.active) {
+                                                Icon(Icons.Default.Check, contentDescription = "Active")
+                                            }
+                                        },
+                                        onClick = {
+                                            phpMenuOpen = false
+                                            if (!ver.active) onSelectPhpVersion(ver.id)
+                                        }
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Add or manage versions…") },
+                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                    onClick = {
+                                        phpMenuOpen = false
+                                        onManagePhpVersions()
+                                    }
+                                )
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
-                    Button(onClick = { onInstall(meta.type) }) {
-                        Text(if (info?.installed == true) "Reinstall" else "Install")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(onClick = { onInstall(meta.type) }) {
+                            Text(if (info?.installed == true) "Reinstall" else "Install")
+                        }
+                        if (meta.type == RuntimeType.PHP) {
+                            OutlinedButton(onClick = onManagePhpVersions) {
+                                Text("Versions")
+                            }
+                            OutlinedButton(onClick = onEditPhpIni) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Edit php.ini")
+                            }
+                        }
                     }
                 }
             }
@@ -1186,4 +1307,267 @@ private fun GitHubDialog(
             }
         }
     )
+}
+
+@Composable
+private fun PhpIniEditorDialog(
+    path: String,
+    initialText: String,
+    onSave: (String) -> Unit,
+    onReset: () -> String,
+    onDismiss: () -> Unit
+) {
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    var savedText by remember(initialText) { mutableStateOf(initialText) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("php.ini", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(
+                            path,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    Surface(
+                        color = CodeEditorColors.BACKGROUND,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            CodeLanguage.INI.label,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CodeEditorColors.PROMPT
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onSave(text)
+                            savedText = text
+                            notice = "Saved. Restart running PHP sites to apply changes."
+                        },
+                        enabled = text != savedText
+                    ) { Text("Save") }
+                    Spacer(Modifier.width(4.dp))
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                ) {
+                    Text(
+                        notice ?: "Used by PHP CLI, Composer, and PHP sites started in LaraDroid.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (notice != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { confirmReset = true }) {
+                        Text("Reset defaults")
+                    }
+                }
+                HorizontalDivider()
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp),
+                    visualTransformation = remember { syntaxHighlight("php.ini") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = CodeEditorColors.TEXT,
+                        unfocusedTextColor = CodeEditorColors.TEXT,
+                        focusedContainerColor = CodeEditorColors.BACKGROUND,
+                        unfocusedContainerColor = CodeEditorColors.BACKGROUND,
+                        cursorColor = CodeEditorColors.CURSOR,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = CodeEditorColors.BORDER
+                    )
+                )
+            }
+        }
+    }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset php.ini?") },
+            text = { Text("This replaces php.ini with LaraDroid's safe defaults (including OPcache and temp folder settings).") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReset = false
+                    val defaults = onReset()
+                    text = defaults
+                    savedText = defaults
+                    notice = "Reset to defaults."
+                }) { Text("Reset") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PhpVersionsDialog(
+    versions: List<PhpVersionInfo>,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onImportArchive: (Uri, String?) -> Unit,
+    onInstallFromUrl: (String, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var labelInput by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<PhpVersionInfo?>(null) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportArchive(uri, labelInput.trim().ifEmpty { null })
+            labelInput = ""
+        }
+    }
+
+    val validUrl = urlInput.trim().let { it.startsWith("https://") || it.startsWith("http://") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("PHP versions") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Installed versions", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(4.dp))
+                if (versions.isEmpty()) {
+                    Text(
+                        "No PHP version is installed yet. Install the default Termux runtime or add a package below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    versions.forEach { ver ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { if (!ver.active) onSelect(ver.id) }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            RadioButton(
+                                selected = ver.active,
+                                onClick = { if (!ver.active) onSelect(ver.id) }
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    ver.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (ver.active) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                                Text(
+                                    if (ver.active) "${ver.source.label} · Active" else ver.source.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (ver.source != PhpVersionSource.TERMUX) {
+                                IconButton(onClick = { deleteTarget = ver }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Remove ${ver.label}",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(12.dp))
+
+                Text("Add PHP version", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Termux's main repo only hosts the latest rolling PHP package. Add another Android/Termux-compatible PHP version from a local file or custom URL.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = labelInput,
+                    onValueChange = { labelInput = it },
+                    label = { Text("Version label (optional)") },
+                    placeholder = { Text("e.g. PHP 8.3") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import .deb / .tar.gz / .tar.xz")
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("Package or Termux repo URL") },
+                    placeholder = { Text("https://…/php_8.3.deb") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        val url = urlInput.trim()
+                        val label = labelInput.trim().ifEmpty { null }
+                        urlInput = ""
+                        labelInput = ""
+                        onInstallFromUrl(url, label)
+                    },
+                    enabled = validUrl,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Download & install")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Remove ${target.label}?") },
+            text = { Text("This deletes the imported PHP files from app storage.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    onDelete(target.id)
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
