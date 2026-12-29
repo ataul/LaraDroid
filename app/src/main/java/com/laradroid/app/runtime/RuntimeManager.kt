@@ -270,7 +270,6 @@ class RuntimeManager(private val context: Context) {
             log.append("install:php", "Installed PHP extension ${extension.name}")
             onProgress("Installed", 100)
         }
-    }
 
     /** Ensures Composer and the Laravel installer are available inside the prefix. */
     @Synchronized
