@@ -83,6 +83,7 @@ class ServerManager(private val rt: RuntimeManager) {
                     }
 
                     SiteType.GO -> {
+                        rt.ensureAndroidToolSymlinks()
                         log("Building Go app…")
                         val code = rt.runCommand(
                             listOf(File(rt.prefix, "bin/go").absolutePath, "build", "-o", "bin/server", "."),
@@ -98,6 +99,7 @@ class ServerManager(private val rt: RuntimeManager) {
                     }
 
                     SiteType.RUST -> {
+                        rt.ensureAndroidToolSymlinks()
                         log("Building Rust app… (the first build can take a few minutes)")
                         val code = rt.runCommand(
                             listOf(File(rt.prefix, "bin/cargo").absolutePath, "build", "--release"),

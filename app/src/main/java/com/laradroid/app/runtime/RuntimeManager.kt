@@ -1,6 +1,8 @@
 package com.laradroid.app.runtime
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.system.Os
 import android.os.Build
 import com.laradroid.app.model.PhpExtensionInfo
 import com.laradroid.app.model.PhpVersionInfo
@@ -9,10 +11,16 @@ import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.file.Files
 import java.net.HttpURLConnection
 import java.net.URL
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import java.util.zip.GZIPInputStream
 
 /**
@@ -124,24 +132,62 @@ class RuntimeManager(private val context: Context) {
     /** Patches already installed runtimes (from older app versions). Safe to call often. */
     @Synchronized
     fun ensureShellFix() {
-        val marker = File(prefix, ".laradroid-shellfix-1")
+        refreshGoResolvConf()
+        val marker = File(prefix, ".laradroid-shellfix-2")
         if (marker.exists()) return
         try {
             val changed = ShellPathFixer.patch(prefix)
+            val dnsChanged = ShellPathFixer.patchGoResolvConf(prefix)
+            refreshGoResolvConf()
             marker.writeText("ok")
             if (changed > 0) log.append("runtime", "Fixed shell path in $changed files")
+            if (dnsChanged > 0) log.append("runtime", "Fixed Go DNS config in $dnsChanged files")
         } catch (e: Exception) {
             log.append("runtime", "Shell path fix failed: ${e.message}")
         }
     }
 
+    @Synchronized
     private fun fixShellPaths() {
         try {
             val changed = ShellPathFixer.patch(prefix)
-            File(prefix, ".laradroid-shellfix-1").writeText("ok")
+            val dnsChanged = ShellPathFixer.patchGoResolvConf(prefix)
+            refreshGoResolvConf()
+            File(prefix, ".laradroid-shellfix-2").writeText("ok")
             if (changed > 0) log.append("runtime", "Fixed shell path in $changed files")
+            if (dnsChanged > 0) log.append("runtime", "Fixed Go DNS config in $dnsChanged files")
         } catch (e: Exception) {
             log.append("runtime", "Shell path fix failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Go's pure-Go resolver reads the Termux-patched resolv.conf path while the
+     * Go tool downloads modules. Write Android's current DNS servers to the
+     * same-length path we patch into the Go binaries.
+     */
+    @Synchronized
+    private fun refreshGoResolvConf() {
+        val file = ShellPathFixer.goResolvConfFile(prefix) ?: return
+        val servers = LinkedHashSet<String>()
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val network = cm?.activeNetwork
+            val props = if (network != null) cm?.getLinkProperties(network) else null
+            props?.dnsServers?.forEach { address ->
+                val host = address.hostAddress?.trim()
+                if (!host.isNullOrEmpty()) servers.add(host)
+            }
+        }
+        if (servers.isEmpty()) {
+            servers.add("8.8.8.8")
+            servers.add("8.8.4.4")
+        }
+        val text = servers.take(3).joinToString("\n") { "nameserver $it" } + "\n"
+        if (file.isFile && runCatching { file.readText() }.getOrNull() == text) return
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText(text)
         }
     }
 
@@ -163,10 +209,12 @@ class RuntimeManager(private val context: Context) {
             RuntimeType.GO -> {
                 File(home, "go").mkdirs()
                 File(prefix, ".laradroid-${type.key}").writeText(version)
+                ensureAndroidToolSymlinks()
             }
             RuntimeType.RUST -> {
                 File(home, ".cargo").mkdirs()
                 File(prefix, ".laradroid-${type.key}").writeText(version)
+                ensureAndroidToolSymlinks()
             }
             RuntimeType.NODE -> {
                 File(home, ".npm").mkdirs()
@@ -315,12 +363,10 @@ class RuntimeManager(private val context: Context) {
             onProgress("Installed", 100)
         }
 
-    /** Ensures Composer and the Laravel installer are available inside the prefix. */
+    /** Ensures Composer is available and installs the new Laravel CLI (supports --go, --rust, --php). */
     @Synchronized
     fun ensureLaravelInstaller(php: String = phpBin.absolutePath) {
         ensureBinWrappers(php)
-        val installerProxy = File(home, ".composer/vendor/bin/laravel")
-        if (installerProxy.exists() && laravelBin.exists()) return
         if (!composerPhar.exists() || composerPhar.length() < 500_000) {
             downloadTo("https://getcomposer.org/download/latest-stable/composer.phar", composerPhar, null)
             if (composerPhar.length() < 500_000) {
@@ -329,24 +375,350 @@ class RuntimeManager(private val context: Context) {
             }
         }
         writeBinWrapper(composerBin, php, composerPhar)
-        log.append("install:php", "Installing laravel/installer…")
-        val code = runCommand(
-            command = listOf(
-                php,
-                composerPhar.absolutePath,
-                "global", "require", "laravel/installer",
-                "--no-interaction",
-                "--no-progress"
-            ),
-            cwd = home,
-            extraEnv = mapOf("COMPOSER_PROCESS_TIMEOUT" to "1200"),
-            onLine = { line -> log.append("composer", line.trimEnd()) }
-        )
-        if (code != 0 || !installerProxy.exists()) {
-            throw IllegalStateException("Could not install the Laravel installer (exit $code)")
+        // Install the new Laravel CLI binary (Termux bionic build) which supports --go/--rust/--php.
+        ensureLaravelCli()
+        log.append("install:php", "Laravel tooling ready")
+    }
+
+    private val laravelCliRepoBase = "https://github.com/jamesandrs/laravel-cli-termux/releases/latest/download"
+
+    /** Downloads and extracts the Laravel CLI Termux build into the prefix. */
+    @Synchronized
+    fun ensureLaravelCli() {
+        // Always repair the Android cross-compilation wrappers and npm wrapper,
+        // even when the Laravel CLI is already installed.
+        ensureAndroidToolSymlinks()
+        ensureNpmWrapper()
+        if (laravelBin.isFile && isNativeBinary(laravelBin)) return
+        log.append("install:laravel-cli", "Installing Laravel CLI (Termux build)…")
+        // Ensure curl and tar are available (needed by the Laravel CLI at runtime).
+        runCatching {
+            val index = fetchIndex(arch())
+            val needed = listOf("curl", "tar").filter { !File(prefix, "bin/$it").isFile }
+            if (needed.isNotEmpty()) {
+                val pkgs = TermuxRepo.resolve(index, needed)
+                var done = 0L
+                val total = pkgs.sumOf { it.size }.coerceAtLeast(1L)
+                cacheDir.mkdirs()
+                for (pkg in pkgs) {
+                    val deb = File(cacheDir, pkg.name + ".deb")
+                    if (!deb.exists() || (pkg.size > 0 && deb.length() != pkg.size)) {
+                        downloadTo(TermuxRepo.debUrl(pkg), deb, pkg.size.takeIf { it > 0 })
+                    }
+                    DebExtractor.extract(deb, prefix)
+                    deb.delete()
+                    done += pkg.size
+                }
+                fixShellPaths()
+            }
         }
-        writeBinWrapper(laravelBin, php, installerProxy)
-        log.append("install:php", "Laravel installer ready")
+        val tmpDir = File(tmp, "laravel-cli-download")
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        try {
+            val packagesGz = File(tmpDir, "Packages.gz")
+            downloadTo("$laravelCliRepoBase/Packages.gz", packagesGz, null)
+            // Download the pacman package (.tar.xz) instead of the .deb (which uses zstd).
+            val packages = GZIPInputStream(FileInputStream(packagesGz)).use { TermuxRepo.parseIndex(it) }
+            val version = packages.firstOrNull { it.name == "laravel-cli" }?.version
+                ?: throw IllegalStateException("laravel-cli not found in repository index")
+            val asset = "laravel-cli-${version}-1-aarch64.pkg.tar.xz"
+            val archive = File(tmpDir, asset)
+            downloadTo("$laravelCliRepoBase/$asset", archive, null)
+            // Extract the tar.xz with path rewriting (same layout as .deb).
+            extractTarXz(archive, prefix)
+            laravelBin.setExecutable(true, false)
+            val dnsChanged = ShellPathFixer.patchGoResolvConf(prefix)
+            if (dnsChanged > 0) log.append("install:laravel-cli", "Fixed Go DNS config in $dnsChanged files")
+            log.append("install:laravel-cli", "Laravel CLI ready")
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    /** Extracts a Termux pacman .tar.xz package into the prefix, rewriting Termux paths. */
+    private fun extractTarXz(archive: File, prefixDir: File) {
+        val prefixPath = prefixDir.absolutePath.trimEnd('/')
+        BufferedInputStream(FileInputStream(archive)).use { bis ->
+            XZCompressorInputStream(bis).use { xz ->
+                TarArchiveInputStream(xz).use { tar ->
+                    while (true) {
+                        val entry = tar.nextEntry ?: break
+                        val rawName = entry.name.removePrefix("./")
+                        val idx = rawName.indexOf(TermuxRepo.TERMUX_PREFIX)
+                        if (idx < 0) continue
+                        val rel = rawName.substring(idx + TermuxRepo.TERMUX_PREFIX.length).trimStart('/')
+                        if (rel.isEmpty() || rel.contains("..")) continue
+                        val dest = File(prefixDir, rel)
+                        try {
+                            when {
+                                entry.isDirectory -> dest.mkdirs()
+                                entry.isSymbolicLink -> {
+                                    dest.parentFile?.mkdirs()
+                                    val target = entry.linkName
+                                    if (target.isNotEmpty()) {
+                                        val mapped = if (target.startsWith(TermuxRepo.TERMUX_PREFIX) ||
+                                            target.startsWith("/${TermuxRepo.TERMUX_PREFIX}")) {
+                                            val p = target.removePrefix("/").removePrefix(TermuxRepo.TERMUX_PREFIX).trimStart('/')
+                                            "$prefixPath/$p"
+                                        } else {
+                                            target
+                                        }
+                                        if (dest.exists()) dest.delete()
+                                        Files.createSymbolicLink(dest.toPath(), java.nio.file.Paths.get(mapped))
+                                    }
+                                }
+                                entry.isLink -> {
+                                    dest.parentFile?.mkdirs()
+                                    val linkTarget = File(prefixDir, entry.linkName.removePrefix("./").removePrefix(TermuxRepo.TERMUX_PREFIX).trimStart('/'))
+                                    if (linkTarget.exists()) {
+                                        if (dest.exists()) dest.delete()
+                                        try {
+                                            java.nio.file.Files.createLink(dest.toPath(), linkTarget.toPath())
+                                        } catch (e: Exception) {
+                                            linkTarget.copyTo(dest, overwrite = true)
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    dest.parentFile?.mkdirs()
+                                    FileOutputStream(dest).use { out -> tar.copyTo(out) }
+                                    val mode = entry.mode
+                                    if (mode.toInt() and 0b001_001_001 != 0) {
+                                        dest.setExecutable(true, false)
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            // Keep extracting remaining files if an entry fails.
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Repairs Android cross-compilation tools that Rust crates expect.
+     *
+     * Termux's triplet-prefixed compiler names are bash scripts with a Termux
+     * shebang, which Android cannot execute from app-private storage. Replace
+     * them with small native ELF wrappers that invoke clang/clang++ with the
+     * Android target. Also makes sure binutils symlinks exist.
+     */
+    @Synchronized
+    fun ensureAndroidToolSymlinks() {
+        val clangBin = File(prefix, "bin/clang")
+        if (!clangBin.isFile) return
+        val archPrefix = when (arch()) {
+            "aarch64" -> "aarch64-linux-android"
+            "arm" -> "armv7a-linux-androideabi"
+            "x86_64" -> "x86_64-linux-android"
+            else -> "i686-linux-android"
+        }
+        val tools = listOf("clang", "clang++", "cpp", "gcc", "g++")
+        val wrappers = tools.associateWith { File(prefix, "bin/$archPrefix-$it") }
+        val needsWrapper = wrappers.values.any { file ->
+            !file.isFile || Files.isSymbolicLink(file.toPath()) || !isNativeBinary(file)
+        }
+        if (needsWrapper) {
+            ensureAndroidCompilerWrappers(clangBin, archPrefix, wrappers)
+        }
+
+        val binTargets = listOf("ar", "nm", "objdump", "ranlib", "readelf", "strip", "ld")
+        for (name in binTargets) {
+            val link = File(prefix, "bin/$archPrefix-$name")
+            if (Files.isSymbolicLink(link.toPath()) && !link.exists()) link.delete()
+            if (!link.exists()) {
+                val target = File(prefix, "bin/$name")
+                if (target.isFile) runCatching { Os.symlink(target.absolutePath, link.absolutePath) }
+            }
+        }
+    }
+
+    private fun ensureAndroidCompilerWrappers(
+        clangBin: File,
+        archPrefix: String,
+        wrappers: Map<String, File>
+    ) {
+        val target = detectAndroidCompilerTarget(archPrefix)
+        val tmpDir = File(tmp, "android-cc-wrapper")
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        try {
+            val cFile = File(tmpDir, "cc_wrapper.c")
+            val prefixLiteral = cEscape(prefix.absolutePath)
+            val targetLiteral = cEscape(target)
+            cFile.writeText(
+                "#include <stdio.h>\n" +
+                "#include <stdlib.h>\n" +
+                "#include <string.h>\n" +
+                "#include <unistd.h>\n" +
+                "static int ends_with(const char *s, const char *suffix) {\n" +
+                "    size_t sl = strlen(s), xl = strlen(suffix);\n" +
+                "    return sl >= xl && strcmp(s + sl - xl, suffix) == 0;\n" +
+                "}\n" +
+                "int main(int argc, char *argv[]) {\n" +
+                "    const char *name = argv[0];\n" +
+                "    const char *slash = strrchr(name, '/');\n" +
+                "    if (slash) name = slash + 1;\n" +
+                "    const char *compiler = ends_with(name, \"++\") ? \"clang++\" : \"clang\";\n" +
+                "    char path[4096];\n" +
+                "    snprintf(path, sizeof(path), \"%s/bin/%s\", \"$prefixLiteral\", compiler);\n" +
+                "    if (argc > 1 && strcmp(argv[1], \"-cc1\") == 0) {\n" +
+                "        argv[0] = path;\n" +
+                "        execv(path, argv);\n" +
+                "        perror(\"execv\");\n" +
+                "        return 1;\n" +
+                "    }\n" +
+                "    char **new_argv = malloc((size_t)(argc + 2) * sizeof(char *));\n" +
+                "    if (!new_argv) return 1;\n" +
+                "    new_argv[0] = path;\n" +
+                "    new_argv[1] = \"--target=$targetLiteral\";\n" +
+                "    for (int i = 1; i < argc; i++) new_argv[i + 1] = argv[i];\n" +
+                "    new_argv[argc + 1] = NULL;\n" +
+                "    execv(path, new_argv);\n" +
+                "    perror(\"execv\");\n" +
+                "    return 1;\n" +
+                "}\n"
+            )
+            val compiled = File(tmpDir, "cc_wrapper")
+            val code = runCommand(
+                command = listOf(clangBin.absolutePath, "-o", compiled.absolutePath, cFile.absolutePath),
+                cwd = tmpDir,
+                onLine = { line -> log.append("cc-wrapper", line.trimEnd()) }
+            )
+            if (code == 0 && compiled.isFile) {
+                compiled.setExecutable(true, false)
+                for ((name, dest) in wrappers) {
+                    dest.parentFile?.mkdirs()
+                    if (dest.exists() || Files.isSymbolicLink(dest.toPath())) dest.delete()
+                    compiled.copyTo(dest, overwrite = true)
+                    dest.setExecutable(true, false)
+                    log.append("cc-wrapper", "Created Android compiler wrapper: $name")
+                }
+            } else {
+                log.append("cc-wrapper", "Failed to compile Android compiler wrapper (exit $code); falling back to symlinks")
+                val clangxxBin = File(prefix, "bin/clang++").takeIf { it.isFile } ?: clangBin
+                for ((name, dest) in wrappers) {
+                    val target = if (name.endsWith("++")) clangxxBin else clangBin
+                    if (dest.exists() || Files.isSymbolicLink(dest.toPath())) dest.delete()
+                    dest.parentFile?.mkdirs()
+                    runCatching { Os.symlink(target.absolutePath, dest.absolutePath) }
+                }
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun detectAndroidCompilerTarget(archPrefix: String): String {
+        val existing = File(prefix, "bin/$archPrefix-clang")
+        if (existing.isFile && !isNativeBinary(existing)) {
+            val text = runCatching { existing.readText() }.getOrDefault("")
+            Regex("--target=\"([^\"]+)\"").find(text)?.let { return it.groupValues[1] }
+        }
+        return when (arch()) {
+            "aarch64" -> "aarch64-linux-android24"
+            "arm" -> "armv7a-linux-androideabi24"
+            "x86_64" -> "x86_64-linux-android24"
+            else -> "i686-linux-android24"
+        }
+    }
+
+    private fun cEscape(value: String): String =
+        value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+
+    /** Creates a native npm wrapper binary so the Laravel CLI can exec npm on Android. */
+    @Synchronized
+    fun ensureNpmWrapper() {
+        val nodeBin = File(prefix, "bin/node")
+        val npmCli = File(prefix, "lib/node_modules/npm/bin/npm-cli.js")
+        if (!nodeBin.isFile || !npmCli.isFile) return
+        val npmBin = File(prefix, "bin/npm")
+        if (npmBin.isFile && isNativeBinary(npmBin)) return
+        val clangBin = File(prefix, "bin/clang")
+        if (!clangBin.isFile) return
+        val tmpDir = File(tmp, "npm-wrapper")
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        try {
+            val cFile = File(tmpDir, "npm_wrapper.c")
+            val prefixLiteral = cEscape(prefix.absolutePath)
+            cFile.writeText(
+                "#include <stdio.h>\n" +
+                "#include <stdlib.h>\n" +
+                "#include <string.h>\n" +
+                "#include <unistd.h>\n" +
+                "int main(int argc, char *argv[]) {\n" +
+                "    const char *prefix = getenv(\"PREFIX\");\n" +
+                "    if (!prefix || !*prefix) prefix = \"$prefixLiteral\";\n" +
+                "    char node_path[4096];\n" +
+                "    snprintf(node_path, sizeof(node_path), \"%s/bin/node\", prefix);\n" +
+                "    char npm_cli[4096];\n" +
+                "    snprintf(npm_cli, sizeof(npm_cli), \"%s/lib/node_modules/npm/bin/npm-cli.js\", prefix);\n" +
+                "    char **new_argv = malloc((argc + 2) * sizeof(char *));\n" +
+                "    if (!new_argv) return 1;\n" +
+                "    new_argv[0] = node_path;\n" +
+                "    new_argv[1] = npm_cli;\n" +
+                "    for (int i = 1; i < argc; i++) new_argv[i + 1] = argv[i];\n" +
+                "    new_argv[argc + 1] = NULL;\n" +
+                "    execv(node_path, new_argv);\n" +
+                "    perror(\"execv\");\n" +
+                "    return 1;\n" +
+                "}\n"
+            )
+            val compiled = File(tmpDir, "npm_wrapper")
+            val code = runCommand(
+                command = listOf(
+                    clangBin.absolutePath,
+                    "-o", compiled.absolutePath,
+                    cFile.absolutePath
+                ),
+                cwd = tmpDir,
+                onLine = { line -> log.append("npm-wrapper", line.trimEnd()) }
+            )
+            if (code == 0 && compiled.isFile) {
+                // Replace the existing npm (symlink or script) only once the
+                // native wrapper compiled successfully.
+                if (npmBin.exists() || Files.isSymbolicLink(npmBin.toPath())) npmBin.delete()
+                compiled.copyTo(npmBin, overwrite = true)
+                npmBin.setExecutable(true, false)
+                log.append("npm-wrapper", "Native npm wrapper created")
+            } else {
+                log.append("npm-wrapper", "Failed to compile npm wrapper (exit $code)")
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    /** Checks whether npm is a native binary (not a script/symlink). */
+    fun isNpmNative(): Boolean {
+        val npmBin = File(prefix, "bin/npm")
+        return npmBin.isFile && isNativeBinary(npmBin)
+    }
+
+    /** Checks whether a file is a native ELF binary (not a shell wrapper). */
+    private fun isNativeBinary(file: File): Boolean {
+        if (!file.isFile || file.length() < 4) return false
+        val header = ByteArray(4)
+        val read = runCatching {
+            file.inputStream().use { input ->
+                var total = 0
+                while (total < 4) {
+                    val n = input.read(header, total, 4 - total)
+                    if (n < 0) break
+                    total += n
+                }
+                total
+            }
+        }.getOrDefault(0)
+        return read == 4 &&
+            header[0] == 0x7f.toByte() &&
+            header[1] == 'E'.code.toByte() &&
+            header[2] == 'L'.code.toByte() &&
+            header[3] == 'F'.code.toByte()
     }
 
     /** Recreates missing local wrappers for Composer and the Laravel installer without downloading anything. */
@@ -357,9 +729,12 @@ class RuntimeManager(private val context: Context) {
         ) {
             writeBinWrapper(composerBin, php, composerPhar)
         }
-        val installerProxy = File(home, ".composer/vendor/bin/laravel")
-        if (installerProxy.isFile && !isWrapperFor(laravelBin, php, installerProxy.absolutePath)) {
-            writeBinWrapper(laravelBin, php, installerProxy)
+        // Don't overwrite laravelBin if it is already the native Laravel CLI binary.
+        if (!isNativeBinary(laravelBin)) {
+            val installerProxy = File(home, ".composer/vendor/bin/laravel")
+            if (installerProxy.isFile && !isWrapperFor(laravelBin, php, installerProxy.absolutePath)) {
+                writeBinWrapper(laravelBin, php, installerProxy)
+            }
         }
         for (wrapper in listOf(composerBin, laravelBin)) {
             if (wrapper.isFile && !wrapper.canExecute() && !wrapper.setExecutable(true)) {
@@ -576,6 +951,7 @@ class RuntimeManager(private val context: Context) {
     }.getOrNull()
 
     fun env(extra: Map<String, String> = emptyMap()): Map<String, String> {
+        refreshGoResolvConf()
         val prefixBin = File(prefix, "bin").absolutePath
         val prefixLib = File(prefix, "lib").absolutePath
         val activePhpRoot = phpVersions.activeRootDir()
@@ -610,19 +986,42 @@ class RuntimeManager(private val context: Context) {
             "GOCACHE" to File(filesDir, "cache/go-build").absolutePath,
             "GOTMPDIR" to tmp.absolutePath,
             "GO111MODULE" to "on",
-            "CGO_ENABLED" to "0",
+            "CGO_ENABLED" to if (File(prefix, "bin/clang").isFile) "1" else "0",
             "CARGO_HOME" to File(home, ".cargo").absolutePath,
             "NPM_CONFIG_CACHE" to File(home, ".npm").absolutePath,
             "PGDATA" to pgData.absolutePath,
             "MYSQL_UNIX_PORT" to File(tmp, "mysqld.sock").absolutePath,
             "LANG" to "C.UTF-8",
-            "TERM" to "dumb",
-            "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" to "clang",
-            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_ANDROID_LINKER" to "clang",
-            "CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER" to "clang",
-            "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER" to "clang",
-            "CARGO_TARGET_I686_LINUX_ANDROID_LINKER" to "clang"
+            "TERM" to "dumb"
         )
+        val clangBin = File(prefix, "bin/clang")
+        if (clangBin.isFile) {
+            val clang = clangBin.absolutePath
+            val clangxx = File(prefix, "bin/clang++").takeIf { it.isFile }?.absolutePath ?: clang
+            val ar = File(prefix, "bin/ar").takeIf { it.isFile }?.absolutePath ?: clang
+            val archPrefix = when (arch()) {
+                "aarch64" -> "aarch64-linux-android"
+                "arm" -> "armv7a-linux-androideabi"
+                "x86_64" -> "x86_64-linux-android"
+                else -> "i686-linux-android"
+            }
+            val wrapper = File(prefix, "bin/$archPrefix-clang")
+            val cc = if (isNativeBinary(wrapper)) wrapper.absolutePath else clang
+            val cxxWrapper = File(prefix, "bin/$archPrefix-clang++")
+            val cxx = if (isNativeBinary(cxxWrapper)) cxxWrapper.absolutePath else clangxx
+            map["CC"] = cc
+            map["CXX"] = cxx
+            map["AR"] = ar
+            map["GODEBUG"] = "netdns=cgo"
+            map["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"] = cc
+            map["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_ANDROID_LINKER"] = cc
+            map["CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER"] = cc
+            map["CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER"] = cc
+            map["CARGO_TARGET_I686_LINUX_ANDROID_LINKER"] = cc
+            map["CC_aarch64_linux_android"] = cc
+            map["CXX_aarch64_linux_android"] = cxx
+            map["AR_aarch64_linux_android"] = ar
+        }
         File(prefix, "lib/go").takeIf { it.isDirectory }?.let { map["GOROOT"] = it.absolutePath }
         File(prefix, "libexec/git-core").takeIf { it.isDirectory }?.let {
             map["GIT_EXEC_PATH"] = it.absolutePath

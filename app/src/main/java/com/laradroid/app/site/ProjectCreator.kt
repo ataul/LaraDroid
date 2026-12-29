@@ -29,20 +29,24 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
     private fun createLaravel(site: Site, dir: File, onProgress: (String) -> Unit, languageFlag: String? = null) {
         val tail = ArrayDeque<String>()
         rt.ensurePhpIni()
-        val php = rt.phpBin.absolutePath
-        rt.ensureLaravelInstaller(php)
+        rt.ensureLaravelCli()
+        val npmIsNative = rt.isNpmNative()
         onProgress("Running laravel new…")
         rt.log.append("create:${site.type.key}", "Creating site '${site.name}' in ${dir.absolutePath}")
         val command = mutableListOf(
-            "/system/bin/sh",
             rt.laravelBin.absolutePath,
             "new",
-            dir.absolutePath,
-            "--no-interaction"
+            dir.name
         )
         when (languageFlag) {
-            "--go" -> command.add("--go")
-            "--rust" -> command.add("--rust")
+            "--go" -> {
+                if (!npmIsNative) throw IllegalStateException("npm wrapper is not ready")
+                command.add("--go")
+            }
+            "--rust" -> {
+                if (!npmIsNative) throw IllegalStateException("npm wrapper is not ready")
+                command.add("--rust")
+            }
             else -> {
                 command.add("--database=sqlite")
                 command.add("--no-node")
@@ -52,7 +56,11 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
         val code = rt.runCommand(
             command = command,
             cwd = rt.sitesDir,
-            extraEnv = mapOf("COMPOSER_PROCESS_TIMEOUT" to "1200"),
+            extraEnv = mapOf(
+                "COMPOSER_PROCESS_TIMEOUT" to "1200",
+                "AI_AGENT" to "laradroid",
+                "LARAVEL_INSTALLER_NO_NODE" to "1"
+            ),
             onLine = { line ->
                 val clean = line.trimEnd()
                 onProgress(clean.trim().take(180))

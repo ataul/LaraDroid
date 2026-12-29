@@ -49,16 +49,19 @@ if they have the executable bit. Run scripts through an interpreter instead.
 
 ### Composer and the Laravel installer
 
-- The PHP runtime creates wrappers `rt.composerBin` (`prefix/bin/composer`)
-  and `rt.laravelBin` (`prefix/bin/laravel`). They are **shell** wrappers:
-  `#!/system/bin/sh` then `exec '<php>' '<phar-or-proxy>' "$@"`.
+- `rt.composerBin` (`prefix/bin/composer`) is a **shell** wrapper:
+  `#!/system/bin/sh` then `exec '<php>' '<composer.phar>' "$@"`.
+- `rt.laravelBin` (`prefix/bin/laravel`) is now the **native Laravel CLI binary**
+  (Termux bionic build), an ELF executable. Run it directly, not via a shell:
+  `listOf(rt.laravelBin.absolutePath, "new", ...)`.
 - From Kotlin:
   - Composer: `listOf(rt.phpBin.absolutePath, rt.composerPhar.absolutePath, ...)`
     (preferred), or `/system/bin/sh`, `rt.composerBin.absolutePath`, ...
-  - Laravel installer: `/system/bin/sh`, `rt.laravelBin.absolutePath`, `new`, ...
-    Do **not** pass `rt.laravelBin` to `php`; it is a shell script.
+  - Laravel CLI: `listOf(rt.laravelBin.absolutePath, "new", dir, ...)`.
+    Do **not** pass `rt.laravelBin` to `php` or `/system/bin/sh`.
 - Call `rt.ensureBinWrappers()` before terminal use and after switching PHP
-  versions. It rewrites wrappers when the active PHP path changes.
+  versions. It rewrites the composer wrapper when the active PHP path changes,
+  but never overwrites the native Laravel CLI binary.
 - Composer scripts and PHP's `proc_open()` spawn a shell internally. That works
   only because `ShellPathFixer` patched the PHP ELF and `PATH` contains
   `/system/bin`. Do not remove that patching.

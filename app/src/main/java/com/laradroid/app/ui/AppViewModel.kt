@@ -308,7 +308,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     ensureRuntime()
                 } else {
-                    if (type == SiteType.LARAVEL_PHP) ensureRuntime()
+                    ensureRuntime()
                     if (type == SiteType.GO || type == SiteType.RUST) {
                         if (!rt.info(RuntimeType.NODE).installed) {
                             _busy.value = BusyState("Installing Node.js runtime", "Preparing…")
@@ -322,7 +322,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ProjectCreator(getApplication(), rt).create(newSite) { line ->
                         _busy.value = BusyState("Creating ${type.label} site", line.takeLast(180))
                     }
-                    ensureRuntime()
                 }
                 val updated = _sites.value + newSite
                 _sites.value = updated
@@ -592,7 +591,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun npmInstall(site: Site) {
-        if (site.type != SiteType.LARAVEL_PHP) return
+        if (site.type != SiteType.LARAVEL_PHP && site.type != SiteType.GO && site.type != SiteType.RUST) return
         val npm = npmCommand()
         if (npm == null) {
             _error.value = "npm is not ready. Install the Node.js + npm runtime on the Runtimes tab first."
@@ -608,7 +607,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun npmBuild(site: Site) {
-        if (site.type != SiteType.LARAVEL_PHP) return
+        if (site.type != SiteType.LARAVEL_PHP && site.type != SiteType.GO && site.type != SiteType.RUST) return
         val npm = npmCommand()
         if (npm == null) {
             _error.value = "npm is not ready. Install the Node.js + npm runtime on the Runtimes tab first."
