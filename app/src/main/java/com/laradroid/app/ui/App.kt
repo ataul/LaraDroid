@@ -300,7 +300,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     }
 
     databaseSite?.let { site ->
-        DatabaseDialog(site, vm.runtime) { databaseSite = null }
+        DatabaseDialog(site, vm.runtime, vm.db) { databaseSite = null }
     }
 
     gitSite?.let { site ->

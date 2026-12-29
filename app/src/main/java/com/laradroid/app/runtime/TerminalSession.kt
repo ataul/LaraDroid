@@ -49,6 +49,8 @@ class TerminalSession(
     @Volatile private var closed = false
     private var job: Job? = null
     private var started = false
+    @Volatile private var startedAt = 0L
+    @Volatile private var firstStart = true
     private val writeLock = Any()
 
     val prompt: String
@@ -67,6 +69,7 @@ class TerminalSession(
     fun start() {
         if (started || closed) return
         started = true
+        startedAt = System.currentTimeMillis()
         val localJob = scope.launch(Dispatchers.IO) {
             try {
                 rt.ensurePhpIni()
@@ -96,9 +99,10 @@ class TerminalSession(
                 }
                 _ready.value = true
 
-                // First input goes to the fresh interactive shell. The final clear hides the
-                // startup lines and the first plain prompt.
-                writeRaw(setupCommands())
+                // First input goes to the fresh interactive shell.
+                val isFirst = firstStart
+                firstStart = false
+                writeRaw(setupCommands(clearScreen = isFirst))
 
                 val decoder = Charsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPLACE)
@@ -128,6 +132,7 @@ class TerminalSession(
                 rt.log.append("terminal", "Session error: " + (e.message ?: e))
             } finally {
                 val wasClosed = closed
+                val ranLongEnough = (System.currentTimeMillis() - startedAt) > 1000
                 synchronized(writeLock) {
                     input = null
                     descriptor = null
@@ -137,8 +142,16 @@ class TerminalSession(
                 started = false
                 _ready.value = false
                 if (!wasClosed) {
-                    buffer.feed("\n[Process completed]\n")
+                    buffer.feed("\r\n[Process completed]\r\n")
                     emit()
+                    if (ranLongEnough) {
+                        // Give the user a fresh shell so the terminal stays usable after a command/exit.
+                        kotlinx.coroutines.delay(250)
+                        if (!closed) start()
+                    } else {
+                        buffer.feed("[Shell exited too quickly. Tap the screen to retry.]\r\n")
+                        emit()
+                    }
                 }
             }
         }
@@ -202,7 +215,7 @@ class TerminalSession(
         return outBuf
     }
 
-    private fun setupCommands(): String {
+    private fun setupCommands(clearScreen: Boolean): String {
         val lines = StringBuilder()
         lines.append("clear() { printf '\\033[2J\\033[H'; }\n")
         lines.append("help() { printf '%s\\n'")
@@ -213,9 +226,11 @@ class TerminalSession(
         lines.append("cd ").append(ShellScripts.quote(siteDir.absolutePath)).append('\n')
         // mksh expands $PWD each time it draws the prompt. Single quotes keep it live.
         lines.append("PS1='\${PWD/#\$HOME/~} \$ '\n")
-        lines.append("printf 'LaraDroid terminal · %s\\n' ")
-            .append(ShellScripts.quote(site.name)).append('\n')
-        lines.append("clear\n")
+        if (clearScreen) {
+            lines.append("printf 'LaraDroid terminal · %s\\n' ")
+                .append(ShellScripts.quote(site.name)).append('\n')
+            lines.append("clear\n")
+        }
         return lines.toString()
     }
 

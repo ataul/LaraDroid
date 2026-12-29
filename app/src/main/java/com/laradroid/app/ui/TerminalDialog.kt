@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.View
 import android.view.ViewParent
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,14 +17,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -215,6 +219,20 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
         val dialogView = LocalView.current
         val dialogContext = LocalContext.current
 
+        // The dialog window must stay full height when the IME shows. Otherwise Android
+        // resizes the window AND Compose pads for the IME inset, leaving a keyboard-sized gap.
+        DisposableEffect(dialogView) {
+            val window = dialogView.dialogWindow()
+            val previous = window?.attributes?.softInputMode
+            window?.setSoftInputMode(
+                ((previous ?: 0) and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            )
+            onDispose {
+                if (previous != null) window?.setSoftInputMode(previous)
+            }
+        }
+
         // Android keeps focus on the hidden field after the Back key closes the keyboard,
         // so show() alone does nothing. Drop focus, take it again, then ask the IME to open.
         DisposableEffect(Unit) {
@@ -239,7 +257,11 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
         }
 
         Surface(Modifier.fillMaxSize(), color = TERMINAL_BG) {
-            Column(Modifier.fillMaxSize().imePadding()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -279,9 +301,13 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                         .onSizeChanged { size ->
                             val newRows = ((size.height - 2 * padPx) / lineH).toInt().coerceAtLeast(5)
                             session.resize(cols, newRows)
+                            scope.launch { scroll.scrollTo(scroll.maxValue) }
                         }
                         .pointerInput(Unit) {
-                            detectTapGestures { showKeyboard() }
+                            detectTapGestures {
+                                if (!ready) session.start()
+                                showKeyboard()
+                            }
                         }
                 ) {
                     val contentHeight = with(density) {
@@ -345,10 +371,9 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(BAR_BG)
-                        .navigationBarsPadding()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     EXTRA_KEYS.forEach { key ->
@@ -390,6 +415,7 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                                     session.sendRaw("\u007f"); true
                                 }
                                 AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                    if (!ready) session.start()
                                     sendKey("\r"); clearField(); true
                                 }
                                 AndroidKeyEvent.KEYCODE_DPAD_UP -> {
@@ -458,17 +484,19 @@ private fun insertedChar(old: String, new: String): Char? {
 @Composable
 private fun KeyCap(label: String, active: Boolean, onClick: () -> Unit) {
     Surface(
-        color = if (active) Color(0xFFD92D20) else KEY_BG,
-        shape = RoundedCornerShape(6.dp),
+        color = if (active) Color(0xFF2563EB) else KEY_BG,
+        shape = RoundedCornerShape(8.dp),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-            color = KEY_FG,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            color = if (active) Color.White else KEY_FG,
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )
     }

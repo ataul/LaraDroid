@@ -33,6 +33,7 @@ class RuntimeManager(private val context: Context) {
     val phpConfDir = File(prefix, "etc/php/conf.d")
     val phpExtensionsMarker = File(prefix, ".laradroid-php-extensions")
     val mariaData = File(prefix, "var/lib/mysql")
+    private val mariaInitMarker = File(prefix, ".laradroid-mariadb-init")
     val pgData = File(filesDir, "data/postgresql")
     val certFile = File(prefix, "etc/tls/cert.pem")
     val phpIni = File(prefix, "etc/php.ini")
@@ -187,10 +188,17 @@ class RuntimeManager(private val context: Context) {
 
     /** Best-effort database initialization. Failures stay in the log; the tools still install. */
     private fun initMariaDb() {
-        if (File(mariaData, "mysql").isDirectory) return
+        val systemTables = File(mariaData, "mysql/db.frm").exists() ||
+            File(mariaData, "mysql/global_priv.frm").exists() ||
+            File(mariaData, "mysql/db.ibd").exists()
+        if (File(mariaData, "mysql").isDirectory && (mariaInitMarker.isFile || systemTables)) return
+        doInitMariaDb()
+    }
+
+    private fun doInitMariaDb(): Int {
         val script = File(prefix, "bin/mariadb-install-db")
-        if (!script.isFile) return
-        try {
+        if (!script.isFile) return -1
+        return try {
             val code = runCommand(
                 command = listOf(
                     "/system/bin/sh", script.absolutePath,
@@ -202,9 +210,37 @@ class RuntimeManager(private val context: Context) {
                 onLine = { line -> log.append("mariadb", line.trimEnd()) }
             )
             log.append("runtime", "MariaDB init exit $code")
+            if (code == 0) mariaInitMarker.writeText("ok")
+            code
         } catch (e: Exception) {
             log.append("runtime", "MariaDB init failed: ${e.message}")
+            -1
         }
+    }
+
+    /**
+     * Moves the existing MariaDB data directory to a backup folder and creates a fresh
+     * system database. The old data stays in mysql-backup-<time> under prefix/var/lib.
+     */
+    fun reinitMariaDb(): Boolean {
+        if (mariaData.exists()) {
+            val backup = File(prefix, "var/lib/mysql-backup-${System.currentTimeMillis()}")
+            val moved = mariaData.renameTo(backup)
+            if (!moved) {
+                runCatching { mariaData.copyRecursively(backup, overwrite = true) }
+                mariaData.deleteRecursively()
+            }
+            if (mariaData.exists()) {
+                log.append("runtime", "Could not move broken MariaDB data aside")
+                return false
+            }
+            log.append("runtime", "Moved MariaDB data to ${backup.absolutePath}")
+        }
+        mariaData.mkdirs()
+        mariaInitMarker.delete()
+        val code = doInitMariaDb()
+        log.append("runtime", "MariaDB reinit exit $code")
+        return code == 0
     }
 
     private fun initPostgres() {

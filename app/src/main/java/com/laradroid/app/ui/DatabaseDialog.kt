@@ -63,14 +63,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laradroid.app.database.DbConfig
 import com.laradroid.app.database.QueryResult
 import com.laradroid.app.model.Site
+import com.laradroid.app.runtime.DbServices
 import com.laradroid.app.runtime.RuntimeManager
 import java.io.File
 
 /** Full-screen database manager for one site. The connection comes from the site's .env file. */
 @Composable
-fun DatabaseDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
+fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val session = remember(site.id, rt) { DatabaseSession(rt, File(site.dir), scope) }
+    val session = remember(site.id, rt, db) { DatabaseSession(rt, db, File(site.dir), scope) }
     val state by session.state.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
 

@@ -66,8 +66,9 @@ class DbServices(private val rt: RuntimeManager) {
     private suspend fun startInternal(
         type: RuntimeType,
         extraArgs: List<String>,
-        onProgress: (String) -> Unit
-    ) = withContext(Dispatchers.IO) {
+        onProgress: (String) -> Unit,
+        allowRepair: Boolean = true
+    ): Unit = withContext(Dispatchers.IO) {
         require(isSupported(type)) { "${type.label} is not a database service." }
         if (!rt.info(type).installed) {
             throw IllegalStateException("${type.label} is not installed. Install it on the Runtimes tab first.")
@@ -127,6 +128,18 @@ class DbServices(private val rt: RuntimeManager) {
         if (!process.isAlive) {
             processes.remove(type)
             val tail = synchronized(lines) { lines.takeLast(8).joinToString("\n") }
+            val brokenTables = type == RuntimeType.MARIADB && allowRepair &&
+                extraArgs.isEmpty() &&
+                (tail.contains("privilege tables") || tail.contains("mysql.db") ||
+                    tail.contains("mysql.user") || tail.contains("mysql.servers"))
+            if (brokenTables) {
+                rt.log.append(logTag(type), "MariaDB system tables are broken. Recreating them.")
+                onProgress("Repairing MariaDB data…")
+                if (rt.reinitMariaDb()) {
+                    startInternal(type, emptyList(), onProgress, allowRepair = false)
+                    return@withContext
+                }
+            }
             val message = "Could not start ${type.label}." + if (tail.isNotBlank()) "\n\n$tail" else ""
             setState(type, DbServiceState(running = false, error = message))
             rt.log.append(logTag(type), message)

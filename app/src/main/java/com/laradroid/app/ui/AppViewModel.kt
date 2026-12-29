@@ -38,7 +38,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val rt = RuntimeManager(app)
     private val server = ServerManager(rt)
-    private val db = DbServices(rt)
+    val db = DbServices(rt)
     private val git = GitManager(app, rt)
     private val store = SiteStore(File(app.filesDir, "sites.json"))
 

@@ -4,6 +4,7 @@ import com.laradroid.app.database.CellValue
 import com.laradroid.app.database.ColumnInfo
 import com.laradroid.app.database.DbClient
 import com.laradroid.app.database.DbConfig
+import com.laradroid.app.database.DbEngine
 import com.laradroid.app.database.DbQueries
 import com.laradroid.app.database.DbSchema
 import com.laradroid.app.database.DatabaseClients
@@ -11,6 +12,8 @@ import com.laradroid.app.database.EnvDatabaseConfig
 import com.laradroid.app.database.QueryResult
 import com.laradroid.app.database.StatementOutcome
 import com.laradroid.app.database.TableInfo
+import com.laradroid.app.model.RuntimeType
+import com.laradroid.app.runtime.DbServices
 import com.laradroid.app.runtime.RuntimeManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +49,7 @@ data class DbUiState(
 /** Holds the database connection and all actions for one site's database dialog. */
 class DatabaseSession(
     private val rt: RuntimeManager,
+    private val db: DbServices,
     private val siteDir: File,
     private val scope: CoroutineScope
 ) {
@@ -61,6 +65,8 @@ class DatabaseSession(
             try {
                 val loaded = withContext(Dispatchers.IO) {
                     val config = EnvDatabaseConfig.fromSite(siteDir)
+                    ensureServerRunning(config)
+                    _state.update { it.copy(busy = null) }
                     val opened = DatabaseClients.open(rt, config)
                     try {
                         val tables = opened.listTables()
@@ -83,9 +89,24 @@ class DatabaseSession(
             } catch (e: Exception) {
                 val message = friendly(e)
                 rt.log.append("database", "FAILED to connect: $message")
-                _state.update { it.copy(connecting = false, fatal = message) }
+                _state.update { it.copy(connecting = false, busy = null, fatal = message) }
             }
         }
+    }
+
+    /** Starts the bundled server for a local default-port connection when it is not running. */
+    private suspend fun ensureServerRunning(config: DbConfig) {
+        val type = when (config.engine) {
+            DbEngine.MARIADB -> RuntimeType.MARIADB
+            DbEngine.POSTGRESQL -> RuntimeType.POSTGRESQL
+            DbEngine.SQLITE -> return
+        }
+        val host = config.host.trim().lowercase()
+        val localHost = host == "127.0.0.1" || host == "localhost" || host == "::1"
+        val defaultPort = if (type == RuntimeType.MARIADB) 3306 else 5432
+        if (!localHost || config.port != defaultPort) return
+        _state.update { it.copy(busy = "Checking ${type.label}…") }
+        db.start(type) { msg -> _state.update { it.copy(busy = msg) } }
     }
 
     fun reconnect() = connect()
