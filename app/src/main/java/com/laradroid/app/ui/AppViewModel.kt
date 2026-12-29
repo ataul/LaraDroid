@@ -457,7 +457,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         title: String,
         command: List<String>,
         successMessage: String,
-        extraEnv: Map<String, String> = emptyMap()
+        extraEnv: Map<String, String> = emptyMap(),
+        prepare: (() -> Unit)? = null
     ) {
         if (_busy.value != null) return
         viewModelScope.launch {
@@ -467,6 +468,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 _busy.value = BusyState(title, "Starting…")
                 val code = withContext(Dispatchers.IO) {
+                    runCatching { prepare?.invoke() }
                     rt.runCommand(
                         command = command,
                         cwd = File(site.dir),
@@ -608,8 +610,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "NPM Build",
             npm + listOf("run", "build"),
             "NPM build finished for '${site.name}'",
-            npmEnv
+            npmEnv,
+            prepare = { fixNodeBinShebangs(File(site.dir, "node_modules/.bin"), File(npm.first())) }
         )
+    }
+
+    /**
+     * Tools in node_modules/.bin have shebangs like #!/usr/bin/env node or
+     * #!/bin/sh. Those paths do not exist on Android. Point them at the app's
+     * node binary and at /system/bin/sh.
+     */
+    private fun fixNodeBinShebangs(binDir: File, node: File) {
+        val entries = binDir.listFiles() ?: return
+        for (entry in entries) {
+            runCatching {
+                if (!entry.exists()) return@runCatching
+                val target = if (Files.isSymbolicLink(entry.toPath())) {
+                    entry.toPath().toRealPath().toFile()
+                } else entry
+                if (!target.isFile) return@runCatching
+                val head = target.inputStream().use { input ->
+                    val buf = ByteArray(128)
+                    val n = input.read(buf)
+                    if (n <= 0) "" else String(buf, 0, n, Charsets.US_ASCII)
+                }
+                if (!head.startsWith("#!")) return@runCatching
+                val line = head.substringBefore('\n')
+                val newLine = when {
+                    line.contains("env node") || line.endsWith("/node") -> "#!${node.absolutePath}"
+                    line.endsWith("/sh") || line.contains("env sh") || line.endsWith("/bash") ->
+                        "#!/system/bin/sh"
+                    else -> return@runCatching
+                }
+                if (newLine == line) return@runCatching
+                val text = target.readText()
+                target.writeText(newLine + "\n" + text.substringAfter('\n', ""))
+                target.setExecutable(true, false)
+            }
+        }
     }
 
     fun stopSite(site: Site) = server.stop(site.id)
