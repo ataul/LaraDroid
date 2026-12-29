@@ -50,7 +50,7 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
         rt.log.append("create:${site.type.key}", "Creating site '${site.name}' in ${dir.absolutePath}")
         val code = rt.runCommand(
             command = listOf(
-                php,
+                "/system/bin/sh",
                 rt.laravelBin.absolutePath,
                 "new",
                 dir.absolutePath,
