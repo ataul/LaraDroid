@@ -2,6 +2,7 @@ package com.laradroid.app.runtime
 
 import android.content.Context
 import android.os.Build
+import com.laradroid.app.model.PhpExtensionInfo
 import com.laradroid.app.model.PhpVersionInfo
 import com.laradroid.app.model.PhpVersionSource
 import com.laradroid.app.model.RuntimeInfo
@@ -28,6 +29,11 @@ class RuntimeManager(private val context: Context) {
     val sitesDir = File(filesDir, "sites")
     val cacheDir = File(context.cacheDir, "debs")
     val phpVersionsDir = File(filesDir, "php-versions")
+    val extensionDir = File(prefix, "lib/php")
+    val phpConfDir = File(prefix, "etc/php/conf.d")
+    val phpExtensionsMarker = File(prefix, ".laradroid-php-extensions")
+    val mariaData = File(prefix, "var/lib/mysql")
+    val pgData = File(filesDir, "data/postgresql")
     val certFile = File(prefix, "etc/tls/cert.pem")
     val phpIni = File(prefix, "etc/php.ini")
     val composerPhar = File(prefix, "bin/composer.phar")
@@ -39,7 +45,10 @@ class RuntimeManager(private val context: Context) {
     val phpBin: File get() = phpVersions.activeBinary()
 
     init {
-        listOf(prefix, home, tmp, sitesDir, cacheDir, phpVersionsDir, File(prefix, "etc/tls")).forEach {
+        listOf(
+            prefix, home, tmp, sitesDir, cacheDir, phpVersionsDir, extensionDir, phpConfDir,
+            mariaData, pgData, File(prefix, "etc/tls"), File(prefix, "var/run")
+        ).forEach {
             it.mkdirs()
         }
     }
@@ -62,6 +71,9 @@ class RuntimeManager(private val context: Context) {
         RuntimeType.PHP -> File(prefix, "bin/php")
         RuntimeType.GO -> File(prefix, "bin/go")
         RuntimeType.RUST -> File(prefix, "bin/rustc")
+        RuntimeType.NODE -> File(prefix, "bin/node")
+        RuntimeType.MARIADB -> File(prefix, "bin/mariadbd")
+        RuntimeType.POSTGRESQL -> File(prefix, "bin/postgres")
     }
 
     suspend fun install(type: RuntimeType, onProgress: (String, Int?) -> Unit) =
@@ -81,24 +93,32 @@ class RuntimeManager(private val context: Context) {
             onProgress("Loading package list…", null)
             val index = fetchIndex(arch())
             val packages = TermuxRepo.resolve(index, roots)
-            val total = packages.sumOf { it.size }.coerceAtLeast(1L)
-            var done = 0L
-            cacheDir.mkdirs()
-            for (pkg in packages) {
-                val deb = File(cacheDir, pkg.name + ".deb")
-                val pct = ((done * 100) / total).toInt().coerceIn(0, 99)
-                if (!deb.exists() || (pkg.size > 0 && deb.length() != pkg.size)) {
-                    onProgress("Downloading ${pkg.name} ${pkg.version}…", pct)
-                    downloadTo(TermuxRepo.debUrl(pkg), deb, pkg.size.takeIf { it > 0 })
-                }
-                onProgress("Extracting ${pkg.name}…", pct)
-                DebExtractor.extract(deb, prefix)
-                deb.delete()
-                done += pkg.size
-            }
-            fixShellPaths()
+            installResolved(packages, onProgress)
             packages.first { it.name == roots.first() }.version
         }
+
+    /** Downloads and extracts the given resolved package list into the prefix. */
+    private suspend fun installResolved(
+        packages: List<TermuxPackage>,
+        onProgress: (String, Int?) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        val total = packages.sumOf { it.size }.coerceAtLeast(1L)
+        var done = 0L
+        cacheDir.mkdirs()
+        for (pkg in packages) {
+            val deb = File(cacheDir, pkg.name + ".deb")
+            val pct = ((done * 100) / total).toInt().coerceIn(0, 99)
+            if (!deb.exists() || (pkg.size > 0 && deb.length() != pkg.size)) {
+                onProgress("Downloading ${pkg.name} ${pkg.version}…", pct)
+                downloadTo(TermuxRepo.debUrl(pkg), deb, pkg.size.takeIf { it > 0 })
+            }
+            onProgress("Extracting ${pkg.name}…", pct)
+            DebExtractor.extract(deb, prefix)
+            deb.delete()
+            done += pkg.size
+        }
+        fixShellPaths()
+    }
 
     /** Patches already installed runtimes (from older app versions). Safe to call often. */
     @Synchronized
@@ -147,6 +167,108 @@ class RuntimeManager(private val context: Context) {
                 File(home, ".cargo").mkdirs()
                 File(prefix, ".laradroid-${type.key}").writeText(version)
             }
+            RuntimeType.NODE -> {
+                File(home, ".npm").mkdirs()
+                File(prefix, ".laradroid-${type.key}").writeText(version)
+            }
+            RuntimeType.MARIADB -> {
+                mariaData.mkdirs()
+                File(prefix, "var/run").mkdirs()
+                initMariaDb()
+                File(prefix, ".laradroid-${type.key}").writeText(version)
+            }
+            RuntimeType.POSTGRESQL -> {
+                pgData.mkdirs()
+                initPostgres()
+                File(prefix, ".laradroid-${type.key}").writeText(version)
+            }
+        }
+    }
+
+    /** Best-effort database initialization. Failures stay in the log; the tools still install. */
+    private fun initMariaDb() {
+        if (File(mariaData, "mysql").isDirectory) return
+        val script = File(prefix, "bin/mariadb-install-db")
+        if (!script.isFile) return
+        try {
+            val code = runCommand(
+                command = listOf(
+                    "/system/bin/sh", script.absolutePath,
+                    "--basedir=${prefix.absolutePath}",
+                    "--datadir=${mariaData.absolutePath}",
+                    "--auth-root-authentication-method=normal"
+                ),
+                cwd = home,
+                onLine = { line -> log.append("mariadb", line.trimEnd()) }
+            )
+            log.append("runtime", "MariaDB init exit $code")
+        } catch (e: Exception) {
+            log.append("runtime", "MariaDB init failed: ${e.message}")
+        }
+    }
+
+    private fun initPostgres() {
+        if (File(pgData, "PG_VERSION").isFile) return
+        val initdb = File(prefix, "bin/initdb")
+        if (!initdb.isFile) return
+        try {
+            val code = runCommand(
+                command = listOf(
+                    initdb.absolutePath,
+                    "-D", pgData.absolutePath,
+                    "-L", File(prefix, "share/postgresql").absolutePath,
+                    "-U", "postgres",
+                    "--auth=trust",
+                    "--encoding=UTF8",
+                    "--locale=C"
+                ),
+                cwd = home,
+                onLine = { line -> log.append("postgresql", line.trimEnd()) }
+            )
+            log.append("runtime", "PostgreSQL init exit $code")
+        } catch (e: Exception) {
+            log.append("runtime", "PostgreSQL init failed: ${e.message}")
+        }
+    }
+
+    fun listPhpExtensions(): List<PhpExtensionInfo> =
+        PhpExtensions.list(installedPhpExtensionPackages())
+
+    private fun installedPhpExtensionPackages(): Set<String> =
+        if (phpExtensionsMarker.isFile) {
+            PhpExtensions.parseInstalled(runCatching { phpExtensionsMarker.readText() }.getOrDefault(""))
+        } else {
+            emptySet()
+        }
+
+    /** Installs a PHP extension package (for example php-gd) from the Termux repository. */
+    suspend fun installPhpExtension(packageName: String, onProgress: (String, Int?) -> Unit) =
+        withContext(Dispatchers.IO) {
+            val extension = PhpExtensions.byPackage(packageName)
+                ?: throw IllegalArgumentException("Unknown PHP extension: $packageName")
+            if (!info(RuntimeType.PHP).installed) {
+                throw IllegalStateException("Install the PHP runtime first, then add extensions.")
+            }
+            log.append("install:php", "Installing PHP extension ${extension.name} ($packageName)")
+            onProgress("Loading package list…", null)
+            val index = fetchIndex(arch())
+            val phpNames = if (File(prefix, "bin/php").isFile) {
+                TermuxRepo.resolve(index, listOf("php")).map { it.name }.toSet()
+            } else {
+                emptySet()
+            }
+            val packages = TermuxRepo.resolve(index, listOf(packageName))
+                .filterNot { it.name in phpNames }
+            if (packages.isEmpty()) {
+                throw IllegalStateException("No packages to install for $packageName")
+            }
+            installResolved(packages, onProgress)
+            onProgress("Configuring extension…", 99)
+            ensurePhpIni()
+            val installed = installedPhpExtensionPackages() + packageName
+            phpExtensionsMarker.writeText(PhpExtensions.formatInstalled(installed))
+            log.append("install:php", "Installed PHP extension ${extension.name}")
+            onProgress("Installed", 100)
         }
     }
 
@@ -218,10 +340,10 @@ class RuntimeManager(private val context: Context) {
         if (!dest.setExecutable(true)) dest.setExecutable(true, false)
     }
 
-    private val phpIniMigrationMarker get() = File(prefix, ".laradroid-phpini-opcache-1")
+    private val phpIniMigrationMarker get() = File(prefix, ".laradroid-phpini-extdir-1")
 
     fun defaultPhpIniContent(): String =
-        PhpIni.defaultContent(certFile.absolutePath, tmp.absolutePath)
+        PhpIni.defaultContent(certFile.absolutePath, tmp.absolutePath, extensionDir.absolutePath)
 
     private fun writePhpIni() {
         tmp.mkdirs()
@@ -241,7 +363,7 @@ class RuntimeManager(private val context: Context) {
         if (phpIniMigrationMarker.exists()) return
         try {
             val current = phpIni.readText()
-            val updated = PhpIni.ensureSafeDefaults(current, tmp.absolutePath, certFile.absolutePath)
+            val updated = PhpIni.ensureSafeDefaults(current, tmp.absolutePath, certFile.absolutePath, extensionDir.absolutePath)
             if (updated != current) {
                 phpIni.writeText(updated)
                 log.append("runtime", "Updated php.ini with OPcache and temp directory defaults")
@@ -433,7 +555,7 @@ class RuntimeManager(private val context: Context) {
             "LD_LIBRARY_PATH" to ldLibPath,
             "TMPDIR" to tmp.absolutePath,
             "PHPRC" to phpIni.absolutePath,
-            "PHP_INI_SCAN_DIR" to "",
+            "PHP_INI_SCAN_DIR" to phpConfDir.absolutePath,
             "SSL_CERT_FILE" to certFile.absolutePath,
             "CURL_CA_BUNDLE" to certFile.absolutePath,
             "COMPOSER_HOME" to File(home, ".composer").absolutePath,
@@ -447,6 +569,9 @@ class RuntimeManager(private val context: Context) {
             "GO111MODULE" to "on",
             "CGO_ENABLED" to "0",
             "CARGO_HOME" to File(home, ".cargo").absolutePath,
+            "NPM_CONFIG_CACHE" to File(home, ".npm").absolutePath,
+            "PGDATA" to pgData.absolutePath,
+            "MYSQL_UNIX_PORT" to File(tmp, "mysqld.sock").absolutePath,
             "LANG" to "C.UTF-8",
             "TERM" to "dumb",
             "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" to "clang",
@@ -531,7 +656,10 @@ class RuntimeManager(private val context: Context) {
         val ROOTS: Map<RuntimeType, List<String>> = mapOf(
             RuntimeType.PHP to listOf("php", "unzip"),
             RuntimeType.GO to listOf("golang"),
-            RuntimeType.RUST to listOf("rust")
+            RuntimeType.RUST to listOf("rust"),
+            RuntimeType.NODE to listOf("nodejs", "npm"),
+            RuntimeType.MARIADB to listOf("mariadb"),
+            RuntimeType.POSTGRESQL to listOf("postgresql")
         )
     }
 }

@@ -208,7 +208,7 @@ class TerminalSession(
         lines.append("help() { printf '%s\\n'")
         HELP_LINES.forEach { line -> lines.append(" ").append(ShellScripts.quote(line)) }
         lines.append("; }\n")
-        val prelude = ShellScripts.prelude(rt.prefix, php = rt.phpBin)
+        val prelude = ShellScripts.prelude(rt.prefix, php = rt.phpBin, node = File(rt.prefix, "bin/node"))
         if (prelude.isNotBlank()) lines.append(prelude).append('\n')
         lines.append("cd ").append(ShellScripts.quote(siteDir.absolutePath)).append('\n')
         // mksh expands $PWD each time it draws the prompt. Single quotes keep it live.
@@ -225,8 +225,8 @@ class TerminalSession(
 
     companion object {
         private val HELP_LINES = listOf(
-            "Real PTY shell session in the site folder. Commands run with the app's PHP, Go and Rust.",
-            "Examples: ls -la, cd app, php artisan route:list, composer install, git status, top, nano",
+            "Real PTY shell session in the site folder. Commands run with the app's PHP, Go, Rust, Node.js, MariaDB and PostgreSQL.",
+            "Examples: ls -la, cd app, php artisan route:list, composer install, git status, npm, top, nano",
             "Keys: CTRL then C stops a command, CTRL then D exits the shell, TAB completes paths,",
             "the arrow keys walk through history, PgUp and PgDn scroll the output."
         )

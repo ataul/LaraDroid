@@ -6,31 +6,53 @@ package com.laradroid.app.runtime
  */
 object PhpIni {
 
-    fun defaultContent(certPath: String, tmpPath: String): String {
+    fun defaultContent(certPath: String, tmpPath: String, extensionDir: String? = null): String {
         val cert = escapeValue(certPath)
         val tmp = escapeValue(tmpPath)
-        return """
-            memory_limit = 512M
-            date.timezone = UTC
-            display_errors = On
-            error_reporting = E_ALL
-            variables_order = "EGPCS"
-            openssl.cafile = "$cert"
-            curl.cainfo = "$cert"
-            sys_temp_dir = "$tmp"
-            upload_tmp_dir = "$tmp"
-            session.save_path = "$tmp"
-            opcache.enable = 0
-            opcache.enable_cli = 0
-            opcache.lockfile_path = "$tmp"
-        """.trimIndent() + "\n"
+        val socket = escapeValue(tmpPath.trimEnd('/') + "/mysqld.sock")
+        val extension = extensionDir?.let {
+            """
+            extension_dir = "${escapeValue(it)}"
+            mysqli.default_socket = "$socket"
+            pdo_mysql.default_socket = "$socket"
+            """.trimIndent()
+        }
+        return buildString {
+            append(
+                """
+                memory_limit = 512M
+                date.timezone = UTC
+                display_errors = On
+                error_reporting = E_ALL
+                variables_order = "EGPCS"
+                openssl.cafile = "$cert"
+                curl.cainfo = "$cert"
+                sys_temp_dir = "$tmp"
+                upload_tmp_dir = "$tmp"
+                session.save_path = "$tmp"
+                opcache.enable = 0
+                opcache.enable_cli = 0
+                opcache.lockfile_path = "$tmp"
+                """.trimIndent()
+            )
+            if (extension != null) {
+                append('\n')
+                append(extension)
+            }
+            append('\n')
+        }
     }
 
     /**
      * Appends missing OPcache and temporary-directory directives without overwriting
      * any uncommented directives the user has already configured.
      */
-    fun ensureSafeDefaults(existing: String, tmpPath: String, certPath: String? = null): String {
+    fun ensureSafeDefaults(
+        existing: String,
+        tmpPath: String,
+        certPath: String? = null,
+        extensionDir: String? = null
+    ): String {
         val tmp = escapeValue(tmpPath)
         val additions = mutableListOf<String>()
 
@@ -51,6 +73,13 @@ object PhpIni {
         addIfMissing("opcache.enable", "0")
         addIfMissing("opcache.enable_cli", "0")
         addIfMissing("opcache.lockfile_path", "\"$tmp\"")
+        if (extensionDir != null) {
+            val extension = escapeValue(extensionDir)
+            val socket = escapeValue(tmpPath.trimEnd('/') + "/mysqld.sock")
+            addIfMissing("extension_dir", "\"$extension\"")
+            addIfMissing("mysqli.default_socket", "\"$socket\"")
+            addIfMissing("pdo_mysql.default_socket", "\"$socket\"")
+        }
 
         if (additions.isEmpty()) return existing
 
@@ -62,7 +91,7 @@ object PhpIni {
         return buildString {
             append(existing)
             append(separator)
-            append("; LaraDroid OPcache and temp directory defaults\n")
+            append("; LaraDroid OPcache, extension and temp directory defaults\n")
             additions.forEach { append(it).append('\n') }
         }
     }

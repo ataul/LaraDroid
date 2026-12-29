@@ -96,6 +96,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laradroid.app.R
 import com.laradroid.app.file.FileTree
+import com.laradroid.app.model.PhpExtensionInfo
 import com.laradroid.app.model.PhpVersionInfo
 import com.laradroid.app.model.PhpVersionSource
 import com.laradroid.app.model.RuntimeInfo
@@ -111,6 +112,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     val sites by vm.sites.collectAsStateWithLifecycle()
     val runtimes by vm.runtimes.collectAsStateWithLifecycle()
     val phpVersions by vm.phpVersions.collectAsStateWithLifecycle()
+    val phpExtensions by vm.phpExtensions.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
@@ -121,6 +123,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     var showNewSite by remember { mutableStateOf(false) }
     var showPhpIniEditor by remember { mutableStateOf(false) }
     var showPhpVersions by remember { mutableStateOf(false) }
+    var showPhpExtensions by remember { mutableStateOf(false) }
     var filesSite by remember { mutableStateOf<Site?>(null) }
     var gitSite by remember { mutableStateOf<Site?>(null) }
     var terminalSite by remember { mutableStateOf<Site?>(null) }
@@ -211,6 +214,7 @@ fun LaraDroidApp(vm: AppViewModel) {
                     onInstall = vm::installRuntime,
                     onSelectPhpVersion = vm::selectPhpVersion,
                     onManagePhpVersions = { showPhpVersions = true },
+                    onManagePhpExtensions = { showPhpExtensions = true },
                     onEditPhpIni = { showPhpIniEditor = true },
                     onRefresh = vm::refreshRuntimes
                 )
@@ -259,6 +263,14 @@ fun LaraDroidApp(vm: AppViewModel) {
                 vm.installPhpFromUrl(url, label)
             },
             onDismiss = { showPhpVersions = false }
+        )
+    }
+
+    if (showPhpExtensions) {
+        PhpExtensionsDialog(
+            extensions = phpExtensions,
+            onInstall = vm::installPhpExtension,
+            onDismiss = { showPhpExtensions = false }
         )
     }
 
@@ -544,6 +556,9 @@ private fun RuntimeLogo(type: RuntimeType) {
         RuntimeType.PHP -> R.drawable.ic_runtime_php to Color(0xFF777BB4)
         RuntimeType.GO -> R.drawable.ic_runtime_go to Color(0xFF00ADD8)
         RuntimeType.RUST -> R.drawable.ic_runtime_rust to Color(0xFF1F1F1F)
+        RuntimeType.NODE -> R.drawable.ic_runtime_node to Color(0xFF3C873A)
+        RuntimeType.MARIADB -> R.drawable.ic_runtime_mariadb to Color(0xFF003545)
+        RuntimeType.POSTGRESQL -> R.drawable.ic_runtime_postgresql to Color(0xFF336791)
     }
     Icon(
         painterResource(iconRes),
@@ -581,7 +596,10 @@ private data class RuntimeMeta(
 private val RUNTIME_META = listOf(
     RuntimeMeta(RuntimeType.PHP, "PHP + Composer", "Runs Laravel and other PHP sites. The Laravel installer creates new Laravel projects.", "about 40 MB download"),
     RuntimeMeta(RuntimeType.GO, "Go toolchain", "Builds and runs Go web sites.", "about 130 MB download"),
-    RuntimeMeta(RuntimeType.RUST, "Rust toolchain", "Builds and runs Rust web sites. Uses a lot of storage.", "about 230 MB download, over 1 GB extracted")
+    RuntimeMeta(RuntimeType.RUST, "Rust toolchain", "Builds and runs Rust web sites. Uses a lot of storage.", "about 230 MB download, over 1 GB extracted"),
+    RuntimeMeta(RuntimeType.NODE, "Node.js + npm", "JavaScript runtime and npm package manager.", "about 13 MB download"),
+    RuntimeMeta(RuntimeType.MARIADB, "MariaDB", "MySQL-compatible database server and client.", "about 15 MB download"),
+    RuntimeMeta(RuntimeType.POSTGRESQL, "PostgreSQL", "PostgreSQL database server and client.", "about 7 MB download")
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -592,6 +610,7 @@ private fun RuntimesScreen(
     onInstall: (RuntimeType) -> Unit,
     onSelectPhpVersion: (String) -> Unit,
     onManagePhpVersions: () -> Unit,
+    onManagePhpExtensions: () -> Unit,
     onEditPhpIni: () -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -714,6 +733,9 @@ private fun RuntimesScreen(
                         if (meta.type == RuntimeType.PHP) {
                             OutlinedButton(onClick = onManagePhpVersions) {
                                 Text("Versions")
+                            }
+                            OutlinedButton(onClick = onManagePhpExtensions) {
+                                Text("Extensions")
                             }
                             OutlinedButton(onClick = onEditPhpIni) {
                                 Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1570,4 +1592,70 @@ private fun PhpVersionsDialog(
             }
         )
     }
+}
+
+@Composable
+private fun PhpExtensionsDialog(
+    extensions: List<PhpExtensionInfo>,
+    onInstall: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("PHP extensions") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Extensions come from the Termux PHP packages and load with the PHP runtime. Restart running PHP sites after you install one.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                extensions.forEach { ext ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                ext.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                ext.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                ext.packageName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (ext.installed) {
+                            Surface(color = Color(0xFFDCFCE7), shape = RoundedCornerShape(999.dp)) {
+                                Text(
+                                    "Installed",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    color = Color(0xFF166534),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        } else {
+                            OutlinedButton(onClick = { onInstall(ext.packageName) }) {
+                                Text("Install")
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
 }

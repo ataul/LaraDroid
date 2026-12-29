@@ -7,7 +7,10 @@ import java.io.File
 enum class RuntimeType(val key: String, val label: String) {
     PHP("php", "PHP"),
     GO("go", "Go"),
-    RUST("rust", "Rust")
+    RUST("rust", "Rust"),
+    NODE("node", "Node.js"),
+    MARIADB("mariadb", "MariaDB"),
+    POSTGRESQL("postgresql", "PostgreSQL")
 }
 
 enum class SiteType(val key: String, val label: String, val runtime: RuntimeType) {
@@ -24,6 +27,13 @@ data class RuntimeInfo(
     val type: RuntimeType,
     val installed: Boolean,
     val version: String? = null
+)
+
+data class PhpExtensionInfo(
+    val name: String,
+    val packageName: String,
+    val description: String,
+    val installed: Boolean
 )
 
 enum class PhpVersionSource(val key: String, val label: String) {
