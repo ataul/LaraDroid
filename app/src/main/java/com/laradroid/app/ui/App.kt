@@ -1031,8 +1031,8 @@ private fun NewSiteDialog(
                             Text(
                                 when (option) {
                                     SiteType.LARAVEL_PHP -> "Full Laravel project via laravel new"
-                                    SiteType.GO -> "Laravel-style starter server in Go"
-                                    SiteType.RUST -> "Laravel-style starter server in Rust"
+                                    SiteType.GO -> "Full Laravel Go project via laravel new --go"
+                                    SiteType.RUST -> "Full Laravel Rust project via laravel new --rust"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

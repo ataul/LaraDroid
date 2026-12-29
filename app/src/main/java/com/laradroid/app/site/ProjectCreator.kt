@@ -10,8 +10,7 @@ import java.io.File
 
 /**
  * Creates the files of a new site.
- * - Laravel: runs `laravel new` via the Laravel installer.
- * - Go / Rust: copies a self-contained starter web app from assets.
+ * - Laravel / Go / Rust: runs `laravel new` via the Laravel CLI.
  */
 class ProjectCreator(private val context: Context, private val rt: RuntimeManager) {
 
@@ -21,44 +20,37 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
         dir.parentFile?.mkdirs()
         when (site.type) {
             SiteType.LARAVEL_PHP -> createLaravel(site, dir, onProgress)
-            SiteType.GO -> copyTemplate(
-                "templates/go",
-                dir,
-                mapOf(
-                    "__APP_NAME__" to site.name,
-                    "__MODULE__" to "laradroid/${site.name}"
-                )
-            )
-            SiteType.RUST -> copyTemplate(
-                "templates/rust",
-                dir,
-                mapOf(
-                    "__APP_NAME__" to site.name,
-                    "__CRATE_NAME__" to site.name.replace('-', '_')
-                )
-            )
+            SiteType.GO -> createLaravel(site, dir, onProgress, "--go")
+            SiteType.RUST -> createLaravel(site, dir, onProgress, "--rust")
         }
         if (!dir.isDirectory) throw IllegalStateException("Project folder was not created")
     }
 
-    private fun createLaravel(site: Site, dir: File, onProgress: (String) -> Unit) {
+    private fun createLaravel(site: Site, dir: File, onProgress: (String) -> Unit, languageFlag: String? = null) {
         val tail = ArrayDeque<String>()
         rt.ensurePhpIni()
         val php = rt.phpBin.absolutePath
         rt.ensureLaravelInstaller(php)
         onProgress("Running laravel new…")
         rt.log.append("create:${site.type.key}", "Creating site '${site.name}' in ${dir.absolutePath}")
+        val command = mutableListOf(
+            "/system/bin/sh",
+            rt.laravelBin.absolutePath,
+            "new",
+            dir.absolutePath,
+            "--no-interaction"
+        )
+        when (languageFlag) {
+            "--go" -> command.add("--go")
+            "--rust" -> command.add("--rust")
+            else -> {
+                command.add("--database=sqlite")
+                command.add("--no-node")
+                command.add("--no-boost")
+            }
+        }
         val code = rt.runCommand(
-            command = listOf(
-                "/system/bin/sh",
-                rt.laravelBin.absolutePath,
-                "new",
-                dir.absolutePath,
-                "--no-interaction",
-                "--database=sqlite",
-                "--no-node",
-                "--no-boost"
-            ),
+            command = command,
             cwd = rt.sitesDir,
             extraEnv = mapOf("COMPOSER_PROCESS_TIMEOUT" to "1200"),
             onLine = { line ->
@@ -71,7 +63,12 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
                 }
             }
         )
-        if (code != 0 || !File(dir, "public/index.php").exists()) {
+        val created = when (languageFlag) {
+            "--go" -> File(dir, "go.mod").exists()
+            "--rust" -> File(dir, "Cargo.toml").exists()
+            else -> File(dir, "public/index.php").exists()
+        }
+        if (code != 0 || !created) {
             val details = synchronized(tail) { tail.joinToString("\n") }
             throw RuntimeException("laravel new failed (exit $code)\n$details")
         }

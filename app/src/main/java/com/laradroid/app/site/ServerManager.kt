@@ -63,7 +63,13 @@ class ServerManager(private val rt: RuntimeManager) {
                 val dir = File(site.dir)
                 if (!dir.isDirectory) throw IllegalStateException("Project folder is missing")
 
-                val env = mapOf("PORT" to site.port.toString(), "ADDR" to "127.0.0.1:${site.port}")
+                val env = mapOf(
+                    "PORT" to site.port.toString(),
+                    "ADDR" to "127.0.0.1:${site.port}",
+                    "SERVER_HOST" to "127.0.0.1",
+                    "SERVER_PORT" to site.port.toString(),
+                    "APP_URL" to site.url
+                )
                 val command: List<String> = when (site.type) {
                     SiteType.LARAVEL_PHP -> {
                         rt.ensurePhpIni()
@@ -83,7 +89,12 @@ class ServerManager(private val rt: RuntimeManager) {
                             dir, extraEnv = env, onLine = ::log
                         )
                         if (code != 0) throw RuntimeException("go build failed (exit $code)")
-                        listOf(File(dir, "bin/server").absolutePath)
+                        listOf(
+                            File(dir, "bin/server").absolutePath,
+                            "serve",
+                            "--host", "127.0.0.1",
+                            "--port", site.port.toString()
+                        )
                     }
 
                     SiteType.RUST -> {
@@ -93,10 +104,15 @@ class ServerManager(private val rt: RuntimeManager) {
                             dir, extraEnv = env, onLine = ::log
                         )
                         if (code != 0) throw RuntimeException("cargo build failed (exit $code)")
-                        val binName = site.name.replace('-', '_')
+                        val binName = site.name
                         val bin = File(dir, "target/release/$binName")
                         if (!bin.exists()) throw RuntimeException("Built binary not found: $binName")
-                        listOf(bin.absolutePath)
+                        listOf(
+                            bin.absolutePath,
+                            "serve",
+                            "--host", "127.0.0.1",
+                            "--port", site.port.toString()
+                        )
                     }
                 }
 

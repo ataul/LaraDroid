@@ -309,6 +309,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ensureRuntime()
                 } else {
                     if (type == SiteType.LARAVEL_PHP) ensureRuntime()
+                    if (type == SiteType.GO || type == SiteType.RUST) {
+                        if (!rt.info(RuntimeType.NODE).installed) {
+                            _busy.value = BusyState("Installing Node.js runtime", "Preparing…")
+                            rt.install(RuntimeType.NODE) { msg, pct ->
+                                _busy.value = BusyState("Installing Node.js runtime", msg, pct)
+                            }
+                            refreshRuntimes()
+                        }
+                    }
                     _busy.value = BusyState("Creating ${type.label} site", "Preparing project…")
                     ProjectCreator(getApplication(), rt).create(newSite) { line ->
                         _busy.value = BusyState("Creating ${type.label} site", line.takeLast(180))
