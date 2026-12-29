@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 
 data class BusyState(
     val title: String,
@@ -451,7 +452,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun runSiteTask(site: Site, title: String, command: List<String>, successMessage: String) {
+    private fun runSiteTask(
+        site: Site,
+        title: String,
+        command: List<String>,
+        successMessage: String,
+        extraEnv: Map<String, String> = emptyMap()
+    ) {
         if (_busy.value != null) return
         viewModelScope.launch {
             var failure: String? = null
@@ -463,7 +470,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     rt.runCommand(
                         command = command,
                         cwd = File(site.dir),
-                        extraEnv = mapOf("COMPOSER_PROCESS_TIMEOUT" to "1200"),
+                        extraEnv = mapOf("COMPOSER_PROCESS_TIMEOUT" to "1200") + extraEnv,
                         onLine = { line ->
                             val clean = line.trimEnd()
                             rt.log.append("task:${site.name}", clean)
@@ -543,12 +550,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    private fun npmBin(): File? =
-        File(rt.prefix, "bin/npm").takeIf { it.isFile }
+    /**
+     * npm is a Node script with a Termux shebang, so Android cannot exec it
+     * directly. Run it with the node binary instead.
+     */
+    /** npm runs package scripts with /bin/sh, which Android does not have. Use the Android shell. */
+    private val npmEnv = mapOf(
+        "npm_config_script_shell" to "/system/bin/sh",
+        "SHELL" to "/system/bin/sh"
+    )
+
+    private fun npmCommand(): List<String>? {
+        val node = File(rt.prefix, "bin/node")
+        if (!node.isFile) return null
+        val binNpm = File(rt.prefix, "bin/npm")
+        val candidates = mutableListOf<File>()
+        if (binNpm.exists()) {
+            runCatching {
+                if (Files.isSymbolicLink(binNpm.toPath())) {
+                    val target = Files.readSymbolicLink(binNpm.toPath()).toString()
+                    candidates += if (target.startsWith("/")) File(target)
+                    else File(binNpm.parentFile, target)
+                }
+            }
+            if (binNpm.isFile) candidates += binNpm
+        }
+        candidates += File(rt.prefix, "lib/node_modules/npm/bin/npm-cli.js")
+        val script = candidates.firstOrNull { it.isFile && it.canRead() } ?: return null
+        return listOf(node.absolutePath, script.absolutePath)
+    }
 
     fun npmInstall(site: Site) {
         if (site.type != SiteType.LARAVEL_PHP) return
-        val npm = npmBin()
+        val npm = npmCommand()
         if (npm == null) {
             _error.value = "npm is not ready. Install the Node.js + npm runtime on the Runtimes tab first."
             return
@@ -556,14 +590,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runSiteTask(
             site,
             "NPM Install",
-            listOf(npm.absolutePath, "install", "--no-audit", "--no-fund"),
-            "NPM install finished for '${site.name}'"
+            npm + listOf("install", "--no-audit", "--no-fund"),
+            "NPM install finished for '${site.name}'",
+            npmEnv
         )
     }
 
     fun npmBuild(site: Site) {
         if (site.type != SiteType.LARAVEL_PHP) return
-        val npm = npmBin()
+        val npm = npmCommand()
         if (npm == null) {
             _error.value = "npm is not ready. Install the Node.js + npm runtime on the Runtimes tab first."
             return
@@ -571,8 +606,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runSiteTask(
             site,
             "NPM Build",
-            listOf(npm.absolutePath, "run", "build"),
-            "NPM build finished for '${site.name}'"
+            npm + listOf("run", "build"),
+            "NPM build finished for '${site.name}'",
+            npmEnv
         )
     }
 

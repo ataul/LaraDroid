@@ -1,5 +1,6 @@
 package com.laradroid.app.runtime
 
+import android.os.Process as AndroidProcess
 import com.laradroid.app.model.RuntimeType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,7 +60,14 @@ class DbServices(private val rt: RuntimeManager) {
         }
     }
 
-    suspend fun start(type: RuntimeType, onProgress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
+    suspend fun start(type: RuntimeType, onProgress: (String) -> Unit = {}) =
+        startInternal(type, emptyList(), onProgress)
+
+    private suspend fun startInternal(
+        type: RuntimeType,
+        extraArgs: List<String>,
+        onProgress: (String) -> Unit
+    ) = withContext(Dispatchers.IO) {
         require(isSupported(type)) { "${type.label} is not a database service." }
         if (!rt.info(type).installed) {
             throw IllegalStateException("${type.label} is not installed. Install it on the Runtimes tab first.")
@@ -72,7 +80,7 @@ class DbServices(private val rt: RuntimeManager) {
 
         onProgress("Starting ${type.label}…")
         val lines = ArrayDeque<String>()
-        val command = startCommand(type)
+        val command = startCommand(type) + extraArgs
         val pb = ProcessBuilder(command)
             .directory(rt.home)
             .redirectErrorStream(true)
@@ -153,6 +161,15 @@ class DbServices(private val rt: RuntimeManager) {
                 runCatching { process.waitFor(5, TimeUnit.SECONDS) }
             }
             if (process.isAlive) Processes.killTree(process)
+        } else if (type == RuntimeType.MARIADB) {
+            // The server may have been started earlier and its process handle is gone.
+            killMariaByPidFile()
+        }
+        if (type == RuntimeType.MARIADB) {
+            val deadline = System.currentTimeMillis() + 5_000
+            while (portOpen(3306) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(150)
+            }
         }
         setState(type, DbServiceState(running = false))
         rt.log.append(logTag(type), "${type.label} stopped")
@@ -178,8 +195,10 @@ class DbServices(private val rt: RuntimeManager) {
                 var lastError: String? = null
                 val candidates = listOf(savedPassword(type), "").distinct()
                 var ok = false
+                val tail = mutableListOf<String>()
                 for (current in candidates) {
-                    val result = runCatching { adminMariaDb(sql, current) }
+                    tail.clear()
+                    val result = runCatching { adminMariaDb(sql, current, tail) }
                     if (result.isSuccess) {
                         ok = true
                         break
@@ -187,7 +206,26 @@ class DbServices(private val rt: RuntimeManager) {
                     lastError = result.exceptionOrNull()?.message
                 }
                 if (!ok) {
-                    throw IllegalStateException("Could not set the MariaDB root password. ${lastError ?: ""}".trim())
+                    // The root account may use socket auth or an unknown password.
+                    // Restart the server without grant checks, set the password, then restart normally.
+                    rt.log.append("mariadb", "Normal password change failed: ${lastError ?: ""}")
+                    rt.log.append("mariadb", "Retrying with --skip-grant-tables")
+                    stopMariaServer()
+                    startInternal(type, listOf("--skip-grant-tables"), {})
+                    try {
+                        adminMariaDb("FLUSH PRIVILEGES; $sql", "", tail)
+                    } catch (e: Exception) {
+                        val details = tail.takeLast(8).joinToString("\n")
+                        throw IllegalStateException(
+                            "Could not set the MariaDB root password. ${e.message ?: ""}" +
+                                if (details.isNotBlank()) "\n\n$details" else ""
+                        )
+                    } finally {
+                        stopMariaServer()
+                    }
+                    startInternal(type, emptyList(), {})
+                    val verifyTail = mutableListOf<String>()
+                    adminMariaDb("SELECT 1;", password, verifyTail)
                 }
             }
             RuntimeType.POSTGRESQL -> {
@@ -219,7 +257,38 @@ class DbServices(private val rt: RuntimeManager) {
         rt.log.append(logTag(type), "Changed root password")
     }
 
-    private fun adminMariaDb(sql: String, password: String) {
+    private fun stopMariaServer() {
+        val process = processes.remove(RuntimeType.MARIADB)
+        if (mariaSocket.exists()) {
+            runCatching { adminMariaDb("SHUTDOWN;", savedPassword(RuntimeType.MARIADB)) }
+        }
+        if (process != null) {
+            if (process.isAlive) {
+                process.destroy()
+                runCatching { process.waitFor(5, TimeUnit.SECONDS) }
+            }
+            if (process.isAlive) Processes.killTree(process)
+        } else {
+            killMariaByPidFile()
+        }
+        val deadline = System.currentTimeMillis() + 5_000
+        while (portOpen(3306) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(150)
+        }
+    }
+
+    private fun killMariaByPidFile() {
+        val pid = File(rt.tmp, "mariadbd.pid").takeIf { it.isFile }
+            ?.let { runCatching { it.readText().trim().toIntOrNull() }.getOrNull() }
+            ?: return
+        runCatching { AndroidProcess.sendSignal(pid, AndroidProcess.SIGNAL_KILL) }
+    }
+
+    private fun adminMariaDb(
+        sql: String,
+        password: String,
+        output: MutableList<String>? = null
+    ) {
         val admin = File(rt.prefix, "bin/mariadb")
         if (!admin.isFile) throw IllegalStateException("MariaDB is not installed.")
         val command = listOf(
@@ -233,10 +302,19 @@ class DbServices(private val rt: RuntimeManager) {
         val extra = if (password.isNotEmpty()) mapOf("MYSQL_PWD" to password) else emptyMap()
         val code = rt.runCommand(
             command, rt.home,
-            onLine = { rt.log.append("mariadb", it.trimEnd()) },
+            onLine = { line ->
+                val clean = line.trimEnd()
+                rt.log.append("mariadb", clean)
+                synchronized(this) { output?.add(clean) }
+            },
             extraEnv = extra
         )
-        if (code != 0) throw IllegalStateException("MariaDB admin command failed (exit $code)")
+        if (code != 0) {
+            val details = synchronized(this) { output?.takeLast(5)?.joinToString("\n") }.orEmpty()
+            throw IllegalStateException(
+                "MariaDB admin command failed (exit $code)" + if (details.isNotBlank()) ": $details" else ""
+            )
+        }
     }
 
     private fun startCommand(type: RuntimeType): List<String> = when (type) {
