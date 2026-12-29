@@ -96,7 +96,7 @@ class TerminalSession(
                     writer = w
                 }
                 writeRaw("clear() { printf '\\033[2J\\033[H'; }\n")
-                writeRaw(ShellScripts.prelude(rt.prefix, php = rt.phpBin) + "\n")
+                writeRaw(ShellScripts.prelude(rt.prefix, php = rt.phpBin, node = File(rt.prefix, "bin/node")) + "\n")
                 writeRaw("cd " + ShellScripts.quote(siteDir.absolutePath) + "\n")
                 writeRaw("printf 'LaraDroid terminal · %s\\n' " + ShellScripts.quote(site.name) + "\n")
                 requestMarker()
@@ -343,7 +343,7 @@ class TerminalSession(
         private const val MARKER_CMD = "printf '\u001E%s|%s\u001F' \"\$?\" \"\$PWD\"\n"
 
         private val HELP_LINES = listOf(
-            "Real shell session in the site folder. Commands run with the app's PHP, Go and Rust.",
+            "Real shell session in the site folder. Commands run with the app's PHP, Go, Rust, Node.js, MariaDB and PostgreSQL.",
             "Examples: ls -la, cd app, php artisan route:list, composer install, git status",
             "Keys: CTRL then C stops a command, CTRL then D exits the shell, TAB completes paths,",
             "the arrow keys walk through history, PgUp and PgDn scroll the output."

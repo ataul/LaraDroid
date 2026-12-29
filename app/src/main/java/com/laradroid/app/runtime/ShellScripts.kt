@@ -16,10 +16,12 @@ object ShellScripts {
     fun prelude(
         prefix: File,
         shellPath: String = "/system/bin/sh",
-        php: File? = null
+        php: File? = null,
+        node: File? = null
     ): String {
         val bin = File(prefix, "bin")
         val phpPath = php?.takeIf { it.isFile }?.absolutePath
+        val nodePath = node?.takeIf { it.isFile }?.absolutePath
         val functions = bin.listFiles().orEmpty()
             .filter { it.isFile && it.canRead() && VALID_NAME.matches(it.name) }
             .sortedBy { it.name }
@@ -28,6 +30,7 @@ object ShellScripts {
                 val interpreter = when {
                     isShellShebang(shebang) -> quote(shellPath)
                     phpPath != null && isPhpShebang(shebang) -> quote(phpPath)
+                    nodePath != null && isNodeShebang(shebang) -> quote(nodePath)
                     else -> return@mapNotNull null
                 }
                 "${file.name}() { exec $interpreter ${quote(file.absolutePath)} \"\$@\"; }"
@@ -57,6 +60,9 @@ object ShellScripts {
 
     private fun isPhpShebang(shebang: String): Boolean =
         shebang.endsWith("/php") || shebang.contains("env php")
+
+    private fun isNodeShebang(shebang: String): Boolean =
+        shebang.endsWith("/node") || shebang.contains("env node")
 
     fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 }

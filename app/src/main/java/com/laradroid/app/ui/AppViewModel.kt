@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.laradroid.app.git.GitManager
+import com.laradroid.app.model.PhpExtensionInfo
 import com.laradroid.app.model.PhpVersionInfo
 import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
@@ -45,6 +46,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _phpVersions = MutableStateFlow<List<PhpVersionInfo>>(emptyList())
     val phpVersions: StateFlow<List<PhpVersionInfo>> = _phpVersions.asStateFlow()
 
+    private val _phpExtensions = MutableStateFlow<List<PhpExtensionInfo>>(emptyList())
+    val phpExtensions: StateFlow<List<PhpExtensionInfo>> = _phpExtensions.asStateFlow()
+
     private val _busy = MutableStateFlow<BusyState?>(null)
     val busy: StateFlow<BusyState?> = _busy.asStateFlow()
 
@@ -81,6 +85,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshRuntimes() {
         _runtimes.value = RuntimeType.entries.associateWith { rt.info(it) }
         _phpVersions.value = rt.listPhpVersions()
+        _phpExtensions.value = rt.listPhpExtensions()
     }
 
     fun clearMessage() {
@@ -204,6 +209,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
         }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    fun installPhpExtension(packageName: String) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            var failure: String? = null
+            try {
+                _busy.value = BusyState("Installing PHP extension", "Preparing…")
+                rt.installPhpExtension(packageName) { msg, pct ->
+                    _busy.value = BusyState("Installing PHP extension", msg, pct)
+                }
+                _message.value = "PHP extension installed. Restart running PHP sites to load it."
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("install:php", "FAILED to install extension $packageName: $details")
+                failure = "Could not install the PHP extension.\n\n$details"
+            } finally {
+                _busy.value = null
+                refreshRuntimes()
+                failure?.let { _error.value = it }
+            }
+        }
     }
 
     fun installRuntime(type: RuntimeType) {
