@@ -1,0 +1,374 @@
+package com.laradroid.app.ui
+
+import com.laradroid.app.database.CellValue
+import com.laradroid.app.database.ColumnInfo
+import com.laradroid.app.database.DbClient
+import com.laradroid.app.database.DbConfig
+import com.laradroid.app.database.DbQueries
+import com.laradroid.app.database.DbSchema
+import com.laradroid.app.database.DatabaseClients
+import com.laradroid.app.database.EnvDatabaseConfig
+import com.laradroid.app.database.QueryResult
+import com.laradroid.app.database.StatementOutcome
+import com.laradroid.app.database.TableInfo
+import com.laradroid.app.runtime.RuntimeManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+const val DB_PAGE_SIZE = 100
+
+data class DbUiState(
+    val connecting: Boolean = true,
+    val busy: String? = null,
+    val error: String? = null,
+    val notice: String? = null,
+    val fatal: String? = null,
+    val config: DbConfig? = null,
+    val tables: List<TableInfo> = emptyList(),
+    val openTable: String? = null,
+    val tableTab: Int = 0,
+    val columns: List<ColumnInfo> = emptyList(),
+    val data: QueryResult? = null,
+    val page: Int = 0,
+    val totalRows: Long? = null,
+    val sqlText: String = "",
+    val sqlResults: List<StatementOutcome> = emptyList(),
+    val sqlRunning: Boolean = false
+)
+
+/** Holds the database connection and all actions for one site's database dialog. */
+class DatabaseSession(
+    private val rt: RuntimeManager,
+    private val siteDir: File,
+    private val scope: CoroutineScope
+) {
+    private val _state = MutableStateFlow(DbUiState())
+    val state: StateFlow<DbUiState> = _state.asStateFlow()
+
+    private var client: DbClient? = null
+
+    fun connect() {
+        closeClient()
+        _state.value = DbUiState()
+        scope.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    val config = EnvDatabaseConfig.fromSite(siteDir)
+                    val opened = DatabaseClients.open(rt, config)
+                    try {
+                        val tables = opened.listTables()
+                        Triple(config, opened, tables)
+                    } catch (e: Exception) {
+                        runCatching { opened.close() }
+                        throw e
+                    }
+                }
+                client = loaded.second
+                rt.log.append("database", "Connected to ${loaded.first.engine.label}: ${loaded.first.target}")
+                _state.update {
+                    it.copy(
+                        connecting = false,
+                        fatal = null,
+                        config = loaded.first,
+                        tables = loaded.third
+                    )
+                }
+            } catch (e: Exception) {
+                val message = friendly(e)
+                rt.log.append("database", "FAILED to connect: $message")
+                _state.update { it.copy(connecting = false, fatal = message) }
+            }
+        }
+    }
+
+    fun reconnect() = connect()
+
+    fun close() {
+        closeClient()
+    }
+
+    private fun closeClient() {
+        val current = client
+        client = null
+        if (current != null) runCatching { current.close() }
+    }
+
+    fun dismissError() {
+        _state.update { it.copy(error = null) }
+    }
+
+    fun clearNotice() {
+        _state.update { it.copy(notice = null) }
+    }
+
+    fun refreshTables() {
+        val c = client ?: return
+        scope.launch {
+            _state.update { it.copy(busy = "Loading tables…", error = null) }
+            try {
+                val tables = withContext(Dispatchers.IO) { c.listTables() }
+                _state.update { it.copy(tables = tables) }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = friendly(e)) }
+            } finally {
+                _state.update { it.copy(busy = null) }
+            }
+        }
+    }
+
+    fun openTable(name: String) {
+        _state.update {
+            it.copy(
+                openTable = name,
+                tableTab = 0,
+                page = 0,
+                columns = emptyList(),
+                data = null,
+                totalRows = null,
+                notice = null
+            )
+        }
+        loadTable(name, 0)
+    }
+
+    fun closeTable() {
+        _state.update {
+            it.copy(openTable = null, columns = emptyList(), data = null, totalRows = null, page = 0)
+        }
+    }
+
+    fun setTableTab(index: Int) {
+        _state.update { it.copy(tableTab = index) }
+    }
+
+    fun reloadTable() {
+        val s = _state.value
+        val table = s.openTable ?: return
+        loadTable(table, s.page)
+    }
+
+    fun prevPage() {
+        val s = _state.value
+        val table = s.openTable ?: return
+        if (s.page <= 0) return
+        loadTable(table, s.page - 1)
+    }
+
+    fun nextPage() {
+        val s = _state.value
+        val table = s.openTable ?: return
+        loadTable(table, s.page + 1)
+    }
+
+    private fun loadTable(table: String, page: Int) {
+        val c = client ?: return
+        scope.launch {
+            _state.update { it.copy(busy = "Loading table…", error = null) }
+            try {
+                val loaded = withContext(Dispatchers.IO) { loadTableData(c, table, page) }
+                _state.update { s ->
+                    if (s.openTable != table) s
+                    else s.copy(
+                        columns = loaded.first,
+                        data = loaded.second,
+                        totalRows = loaded.third,
+                        page = page
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = friendly(e)) }
+            } finally {
+                _state.update { it.copy(busy = null) }
+            }
+        }
+    }
+
+    private fun loadTableData(c: DbClient, table: String, page: Int): Triple<List<ColumnInfo>, QueryResult, Long?> {
+        val columns = c.columns(table)
+        val data = c.run(DbQueries.selectPage(c.engine, table, columns, page, DB_PAGE_SIZE))
+        val countRows = c.run(DbQueries.count(c.engine, table)).rows
+        val total = countRows.firstOrNull()?.firstOrNull()?.toLongOrNull()
+        return Triple(columns, data, total)
+    }
+
+    fun setSqlText(text: String) {
+        _state.update { it.copy(sqlText = text) }
+    }
+
+    fun clearSql() {
+        _state.update { it.copy(sqlText = "", sqlResults = emptyList()) }
+    }
+
+    fun clearSqlResults() {
+        _state.update { it.copy(sqlResults = emptyList()) }
+    }
+
+    fun runSql() {
+        val c = client ?: return
+        val sql = _state.value.sqlText
+        if (sql.isBlank()) {
+            _state.update { it.copy(notice = "Type SQL first.") }
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(sqlRunning = true, error = null) }
+            try {
+                val outcomes = withContext(Dispatchers.IO) { c.executeAll(sql) }
+                _state.update { it.copy(sqlResults = outcomes, notice = null) }
+                val openTable = _state.value.openTable
+                if (openTable != null) {
+                    val loaded = withContext(Dispatchers.IO) {
+                        runCatching { loadTableData(c, openTable, _state.value.page) }.getOrNull()
+                    }
+                    if (loaded != null) {
+                        _state.update {
+                            it.copy(columns = loaded.first, data = loaded.second, totalRows = loaded.third)
+                        }
+                    }
+                }
+                val tables = withContext(Dispatchers.IO) { runCatching { c.listTables() }.getOrNull() }
+                if (tables != null) _state.update { it.copy(tables = tables) }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = friendly(e)) }
+            } finally {
+                _state.update { it.copy(sqlRunning = false) }
+            }
+        }
+    }
+
+    /** Runs a write statement, refreshes the open table and calls [onFinished] with the success flag. */
+    private fun mutate(
+        sql: String,
+        notice: String,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val c = client ?: return
+        val table = _state.value.openTable
+        val page = _state.value.page
+        scope.launch {
+            _state.update { it.copy(busy = "Saving…", error = null, notice = null) }
+            try {
+                val refreshed = withContext(Dispatchers.IO) {
+                    c.run(sql)
+                    if (table != null) loadTableData(c, table, page) else null
+                }
+                _state.update { s ->
+                    if (refreshed != null) {
+                        s.copy(
+                            columns = refreshed.first,
+                            data = refreshed.second,
+                            totalRows = refreshed.third,
+                            notice = notice
+                        )
+                    } else {
+                        s.copy(notice = notice)
+                    }
+                }
+                onFinished?.invoke(true)
+            } catch (e: Exception) {
+                val message = friendly(e)
+                rt.log.append("database", "FAILED: $message")
+                _state.update { it.copy(error = message) }
+                onFinished?.invoke(false)
+            } finally {
+                _state.update { it.copy(busy = null) }
+            }
+        }
+    }
+
+    private fun buildSql(action: () -> String, onFinished: ((Boolean) -> Unit)?): String? = try {
+        action()
+    } catch (e: Exception) {
+        _state.update { it.copy(error = friendly(e)) }
+        onFinished?.invoke(false)
+        null
+    }
+
+    fun addColumn(
+        table: String,
+        name: String,
+        type: String,
+        nullable: Boolean,
+        defaultExpr: String?,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val engine = _state.value.config?.engine ?: return
+        val sql = buildSql({ DbSchema.addColumn(engine, table, name, type, nullable, defaultExpr) }, onFinished)
+            ?: return
+        mutate(sql, "Column added.", onFinished)
+    }
+
+    fun dropColumn(table: String, name: String, onFinished: ((Boolean) -> Unit)? = null) {
+        val engine = _state.value.config?.engine ?: return
+        val sql = buildSql({ DbSchema.dropColumn(engine, table, name) }, onFinished) ?: return
+        mutate(sql, "Column dropped.", onFinished)
+    }
+
+    fun renameColumn(table: String, oldName: String, newName: String, onFinished: ((Boolean) -> Unit)? = null) {
+        val engine = _state.value.config?.engine ?: return
+        val sql = buildSql({ DbSchema.renameColumn(engine, table, oldName, newName) }, onFinished) ?: return
+        mutate(sql, "Column renamed.", onFinished)
+    }
+
+    fun changeColumn(
+        table: String,
+        column: ColumnInfo,
+        newType: String,
+        nullable: Boolean,
+        defaultExpr: String?,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val engine = _state.value.config?.engine ?: return
+        val sql = buildSql(
+            { DbSchema.changeColumn(engine, table, column, newType, nullable, defaultExpr) },
+            onFinished
+        ) ?: return
+        mutate(sql, "Column changed.", onFinished)
+    }
+
+    fun insertRow(
+        table: String,
+        values: List<Pair<String, CellValue>>,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val engine = _state.value.config?.engine ?: return
+        val sql = buildSql({ DbQueries.insert(engine, table, values) }, onFinished) ?: return
+        mutate(sql, "Row inserted.", onFinished)
+    }
+
+    fun updateRow(
+        table: String,
+        columns: List<ColumnInfo>,
+        originalRow: List<String?>,
+        values: List<Pair<String, CellValue>>,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val engine = _state.value.config?.engine ?: return
+        val sql = buildSql({ DbQueries.update(engine, table, columns, originalRow, values) }, onFinished)
+            ?: return
+        mutate(sql, "Row updated.", onFinished)
+    }
+
+    fun deleteRow(
+        table: String,
+        columns: List<ColumnInfo>,
+        row: List<String?>,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val engine = _state.value.config?.engine ?: return
+        val sql = buildSql({ DbQueries.delete(engine, table, columns, row) }, onFinished) ?: return
+        mutate(sql, "Row deleted.", onFinished)
+    }
+
+    private fun friendly(e: Exception): String {
+        val message = (e.message ?: e.toString()).trim()
+        return message.ifEmpty { e.javaClass.simpleName }
+    }
+}

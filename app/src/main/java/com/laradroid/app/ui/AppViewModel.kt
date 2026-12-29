@@ -13,6 +13,8 @@ import com.laradroid.app.model.RuntimeType
 import com.laradroid.app.model.Site
 import com.laradroid.app.model.SiteStore
 import com.laradroid.app.model.SiteType
+import com.laradroid.app.runtime.DbServiceState
+import com.laradroid.app.runtime.DbServices
 import com.laradroid.app.runtime.RuntimeManager
 import com.laradroid.app.site.ProjectCreator
 import com.laradroid.app.site.ServerManager
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class BusyState(
@@ -34,6 +37,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val rt = RuntimeManager(app)
     private val server = ServerManager(rt)
+    private val db = DbServices(rt)
     private val git = GitManager(app, rt)
     private val store = SiteStore(File(app.filesDir, "sites.json"))
 
@@ -73,6 +77,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val serverStates: StateFlow<Map<String, ServerState>> = server.states
 
+    val dbStates: StateFlow<Map<RuntimeType, DbServiceState>> = db.states
+
     init {
         _sites.value = store.load()
         refreshRuntimes()
@@ -86,6 +92,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _runtimes.value = RuntimeType.entries.associateWith { rt.info(it) }
         _phpVersions.value = rt.listPhpVersions()
         _phpExtensions.value = rt.listPhpExtensions()
+        db.refresh()
     }
 
     fun clearMessage() {
@@ -383,6 +390,191 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startSite(site: Site) = server.start(viewModelScope, site)
+
+    fun startDbService(type: RuntimeType) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            var failure: String? = null
+            var ok: String? = null
+            try {
+                _busy.value = BusyState("Starting ${type.label}", "Starting ${type.label}…")
+                db.start(type) { msg -> _busy.value = BusyState("Starting ${type.label}", msg) }
+                ok = "${type.label} started"
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("db:${type.key}", "FAILED to start: $details")
+                failure = "Could not start ${type.label}.\n\n$details"
+            } finally {
+                _busy.value = null
+                failure?.let { _error.value = it } ?: ok?.let { _message.value = it }
+            }
+        }
+    }
+
+    fun stopDbService(type: RuntimeType) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            var failure: String? = null
+            var ok: String? = null
+            try {
+                _busy.value = BusyState("Stopping ${type.label}", "Stopping ${type.label}…")
+                db.stop(type)
+                ok = "${type.label} stopped"
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("db:${type.key}", "FAILED to stop: $details")
+                failure = "Could not stop ${type.label}.\n\n$details"
+            } finally {
+                _busy.value = null
+                failure?.let { _error.value = it } ?: ok?.let { _message.value = it }
+            }
+        }
+    }
+
+    fun setDbRootPassword(type: RuntimeType, password: String) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            var failure: String? = null
+            var ok: String? = null
+            try {
+                _busy.value = BusyState("Setting root password", "Setting ${type.label} root password…")
+                db.setRootPassword(type, password)
+                ok = "${type.label} root password changed. Update DB_PASSWORD in your .env files."
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("db:${type.key}", "FAILED to set root password: $details")
+                failure = "Could not set the ${type.label} root password.\n\n$details"
+            } finally {
+                _busy.value = null
+                failure?.let { _error.value = it } ?: ok?.let { _message.value = it }
+            }
+        }
+    }
+
+    private fun runSiteTask(site: Site, title: String, command: List<String>, successMessage: String) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            var failure: String? = null
+            var ok: String? = null
+            val tail = ArrayDeque<String>()
+            try {
+                _busy.value = BusyState(title, "Starting…")
+                val code = withContext(Dispatchers.IO) {
+                    rt.runCommand(
+                        command = command,
+                        cwd = File(site.dir),
+                        extraEnv = mapOf("COMPOSER_PROCESS_TIMEOUT" to "1200"),
+                        onLine = { line ->
+                            val clean = line.trimEnd()
+                            rt.log.append("task:${site.name}", clean)
+                            synchronized(tail) {
+                                tail.addLast(clean)
+                                if (tail.size > 80) tail.removeFirst()
+                            }
+                            val last = clean.trim().take(180)
+                            if (last.isNotEmpty()) _busy.value = BusyState(title, last)
+                        }
+                    )
+                }
+                if (code != 0) {
+                    val details = synchronized(tail) { tail.joinToString("\n") }
+                    failure = "Could not run $title for '${site.name}'. Exit $code.\n\n$details"
+                } else {
+                    ok = successMessage
+                }
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("task:${site.name}", "FAILED $title: $details")
+                failure = "Could not run $title for '${site.name}'.\n\n$details"
+            } finally {
+                _busy.value = null
+                failure?.let { _error.value = it } ?: ok?.let { _message.value = it }
+            }
+        }
+    }
+
+    fun composerInstall(site: Site) {
+        if (site.type != SiteType.LARAVEL_PHP) return
+        if (!rt.composerPhar.isFile) {
+            _error.value = "Composer is not ready. Install or reinstall the PHP runtime on the Runtimes tab first."
+            return
+        }
+        runSiteTask(
+            site,
+            "Composer install",
+            listOf(
+                rt.phpBin.absolutePath,
+                rt.composerPhar.absolutePath,
+                "install",
+                "--no-interaction",
+                "--no-progress"
+            ),
+            "Composer install finished for '${site.name}'"
+        )
+    }
+
+    fun runMigrations(site: Site) {
+        if (site.type != SiteType.LARAVEL_PHP) return
+        runSiteTask(
+            site,
+            "Run Migration",
+            listOf(rt.phpBin.absolutePath, "artisan", "migrate", "--force"),
+            "Migrations finished for '${site.name}'"
+        )
+    }
+
+    fun runSeeder(site: Site) {
+        if (site.type != SiteType.LARAVEL_PHP) return
+        runSiteTask(
+            site,
+            "Run Seeder",
+            listOf(rt.phpBin.absolutePath, "artisan", "db:seed", "--force"),
+            "Seeder finished for '${site.name}'"
+        )
+    }
+
+    fun clearCache(site: Site) {
+        if (site.type != SiteType.LARAVEL_PHP) return
+        runSiteTask(
+            site,
+            "Clear cache",
+            listOf(rt.phpBin.absolutePath, "artisan", "optimize:clear"),
+            "Cache cleared for '${site.name}'"
+        )
+    }
+
+    private fun npmBin(): File? =
+        File(rt.prefix, "bin/npm").takeIf { it.isFile }
+
+    fun npmInstall(site: Site) {
+        if (site.type != SiteType.LARAVEL_PHP) return
+        val npm = npmBin()
+        if (npm == null) {
+            _error.value = "npm is not ready. Install the Node.js + npm runtime on the Runtimes tab first."
+            return
+        }
+        runSiteTask(
+            site,
+            "NPM Install",
+            listOf(npm.absolutePath, "install", "--no-audit", "--no-fund"),
+            "NPM install finished for '${site.name}'"
+        )
+    }
+
+    fun npmBuild(site: Site) {
+        if (site.type != SiteType.LARAVEL_PHP) return
+        val npm = npmBin()
+        if (npm == null) {
+            _error.value = "npm is not ready. Install the Node.js + npm runtime on the Runtimes tab first."
+            return
+        }
+        runSiteTask(
+            site,
+            "NPM Build",
+            listOf(npm.absolutePath, "run", "build"),
+            "NPM build finished for '${site.name}'"
+        )
+    }
 
     fun stopSite(site: Site) = server.stop(site.id)
 

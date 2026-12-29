@@ -36,10 +36,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
@@ -103,6 +106,7 @@ import com.laradroid.app.model.RuntimeInfo
 import com.laradroid.app.model.RuntimeType
 import com.laradroid.app.model.Site
 import com.laradroid.app.model.SiteType
+import com.laradroid.app.runtime.DbServiceState
 import com.laradroid.app.site.ServerState
 import java.io.File
 
@@ -118,6 +122,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     val error by vm.error.collectAsStateWithLifecycle()
     val logText by vm.logText.collectAsStateWithLifecycle()
     val serverStates by vm.serverStates.collectAsStateWithLifecycle()
+    val dbStates by vm.dbStates.collectAsStateWithLifecycle()
 
     var tab by remember { mutableStateOf(0) }
     var showNewSite by remember { mutableStateOf(false) }
@@ -127,6 +132,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     var filesSite by remember { mutableStateOf<Site?>(null) }
     var gitSite by remember { mutableStateOf<Site?>(null) }
     var terminalSite by remember { mutableStateOf<Site?>(null) }
+    var databaseSite by remember { mutableStateOf<Site?>(null) }
     val snackbarHost = remember { SnackbarHostState() }
 
     LaunchedEffect(message) {
@@ -205,7 +211,14 @@ fun LaraDroidApp(vm: AppViewModel) {
                     onNew = { showNewSite = true },
                     onFiles = { filesSite = it },
                     onGit = { gitSite = it },
-                    onTerminal = { terminalSite = it }
+                    onTerminal = { terminalSite = it },
+                    onDatabase = { databaseSite = it },
+                    onComposerInstall = vm::composerInstall,
+                    onMigrate = vm::runMigrations,
+                    onSeed = vm::runSeeder,
+                    onClearCache = vm::clearCache,
+                    onNpmInstall = vm::npmInstall,
+                    onNpmBuild = vm::npmBuild
                 )
             } else if (tab == 1) {
                 RuntimesScreen(
@@ -216,7 +229,11 @@ fun LaraDroidApp(vm: AppViewModel) {
                     onManagePhpVersions = { showPhpVersions = true },
                     onManagePhpExtensions = { showPhpExtensions = true },
                     onEditPhpIni = { showPhpIniEditor = true },
-                    onRefresh = vm::refreshRuntimes
+                    onRefresh = vm::refreshRuntimes,
+                    dbStates = dbStates,
+                    onStartDb = vm::startDbService,
+                    onStopDb = vm::stopDbService,
+                    onSetDbPassword = vm::setDbRootPassword
                 )
             } else {
                 LogsScreen(
@@ -282,6 +299,10 @@ fun LaraDroidApp(vm: AppViewModel) {
         TerminalDialog(site, vm.runtime) { terminalSite = null }
     }
 
+    databaseSite?.let { site ->
+        DatabaseDialog(site, vm.runtime) { databaseSite = null }
+    }
+
     gitSite?.let { site ->
         GitHubDialog(
             site = site,
@@ -325,7 +346,14 @@ private fun SitesScreen(
     onNew: () -> Unit,
     onFiles: (Site) -> Unit,
     onGit: (Site) -> Unit,
-    onTerminal: (Site) -> Unit
+    onTerminal: (Site) -> Unit,
+    onDatabase: (Site) -> Unit,
+    onComposerInstall: (Site) -> Unit,
+    onMigrate: (Site) -> Unit,
+    onSeed: (Site) -> Unit,
+    onClearCache: (Site) -> Unit,
+    onNpmInstall: (Site) -> Unit,
+    onNpmBuild: (Site) -> Unit
 ) {
     if (sites.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -369,7 +397,14 @@ private fun SitesScreen(
                 onDelete = { onDelete(site) },
                 onFiles = { onFiles(site) },
                 onGit = { onGit(site) },
-                onTerminal = { onTerminal(site) }
+                onTerminal = { onTerminal(site) },
+                onDatabase = { onDatabase(site) },
+                onComposerInstall = { onComposerInstall(site) },
+                onMigrate = { onMigrate(site) },
+                onSeed = { onSeed(site) },
+                onClearCache = { onClearCache(site) },
+                onNpmInstall = { onNpmInstall(site) },
+                onNpmBuild = { onNpmBuild(site) }
             )
         }
         Spacer(Modifier.height(72.dp))
@@ -385,7 +420,14 @@ private fun SiteCard(
     onDelete: () -> Unit,
     onFiles: () -> Unit,
     onGit: () -> Unit,
-    onTerminal: () -> Unit
+    onTerminal: () -> Unit,
+    onDatabase: () -> Unit,
+    onComposerInstall: () -> Unit,
+    onMigrate: () -> Unit,
+    onSeed: () -> Unit,
+    onClearCache: () -> Unit,
+    onNpmInstall: () -> Unit,
+    onNpmBuild: () -> Unit
 ) {
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
@@ -417,6 +459,14 @@ private fun SiteCard(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
+                            text = { Text("Database") },
+                            leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onDatabase()
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Files") },
                             leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                             onClick = {
@@ -425,13 +475,63 @@ private fun SiteCard(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Open terminal") },
+                            text = { Text("Terminal") },
                             leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
                             onClick = {
                                 menuOpen = false
                                 onTerminal()
                             }
                         )
+                        if (site.type == SiteType.LARAVEL_PHP) {
+                            DropdownMenuItem(
+                                text = { Text("Composer install") },
+                                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onComposerInstall()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Run Migration") },
+                                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onMigrate()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Run Seeder") },
+                                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onSeed()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clear cache") },
+                                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onClearCache()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("NPM Install") },
+                                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onNpmInstall()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("NPM Build") },
+                                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onNpmBuild()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("GitHub") },
                             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
@@ -481,7 +581,7 @@ private fun SiteCard(
                     }) {
                         Icon(Icons.Default.OpenInBrowser, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Open in browser")
+                        Text("Browse")
                     }
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(onClick = onStop) {
@@ -612,10 +712,15 @@ private fun RuntimesScreen(
     onManagePhpVersions: () -> Unit,
     onManagePhpExtensions: () -> Unit,
     onEditPhpIni: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    dbStates: Map<RuntimeType, DbServiceState>,
+    onStartDb: (RuntimeType) -> Unit,
+    onStopDb: (RuntimeType) -> Unit,
+    onSetDbPassword: (RuntimeType, String) -> Unit
 ) {
     val scroll = rememberScrollState()
     var phpMenuOpen by remember { mutableStateOf(false) }
+    var passwordType by remember { mutableStateOf<RuntimeType?>(null) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
@@ -662,7 +767,12 @@ private fun RuntimesScreen(
                         if (meta.type == RuntimeType.PHP && activePhp != null) {
                             "Active: ${activePhp.label}"
                         } else if (info?.installed == true) {
-                            "Version ${info.version ?: "unknown"}"
+                            val dbSuffix = if (meta.type == RuntimeType.MARIADB || meta.type == RuntimeType.POSTGRESQL) {
+                                if (dbStates[meta.type]?.running == true) " · Running" else " · Stopped"
+                            } else {
+                                ""
+                            }
+                            "Version ${info.version ?: "unknown"}$dbSuffix"
                         } else {
                             "Not installed · ${meta.sizeHint}"
                         },
@@ -743,6 +853,28 @@ private fun RuntimesScreen(
                                 Text("Edit php.ini")
                             }
                         }
+                        if (info?.installed == true &&
+                            (meta.type == RuntimeType.MARIADB || meta.type == RuntimeType.POSTGRESQL)
+                        ) {
+                            if (dbStates[meta.type]?.running == true) {
+                                OutlinedButton(onClick = { onStopDb(meta.type) }) {
+                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Stop")
+                                }
+                            } else {
+                                Button(onClick = { onStartDb(meta.type) }) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Start")
+                                }
+                            }
+                            OutlinedButton(onClick = { passwordType = meta.type }) {
+                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Set root password")
+                            }
+                        }
                     }
                 }
             }
@@ -750,6 +882,69 @@ private fun RuntimesScreen(
         TextButton(onClick = onRefresh) { Text("Refresh status") }
         Spacer(Modifier.height(24.dp))
     }
+
+    passwordType?.let { type ->
+        RootPasswordDialog(
+            engineLabel = type.label,
+            onConfirm = { password ->
+                passwordType = null
+                onSetDbPassword(type, password)
+            },
+            onDismiss = { passwordType = null }
+        )
+    }
+}
+
+@Composable
+private fun RootPasswordDialog(
+    engineLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    val mismatch = confirm.isNotEmpty() && password != confirm
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Set root password · $engineLabel") },
+        text = {
+            Column {
+                Text(
+                    "This changes the database root password. If the server is stopped, it starts first. Update DB_PASSWORD in your site's .env file to the same password",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("New root password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it },
+                    label = { Text("Repeat password") },
+                    singleLine = true,
+                    isError = mismatch,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(password) },
+                enabled = password.isNotEmpty() && password == confirm
+            ) { Text("Set password") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
