@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -153,13 +154,13 @@ fun LaraDroidApp(vm: AppViewModel) {
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("LaraDroid", fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "mobile dev sites",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Image(
+                            painter = painterResource(R.drawable.ic_app_logo),
+                            contentDescription = null,
+                            modifier = Modifier.size(32.dp)
                         )
+                        Spacer(Modifier.width(10.dp))
+                        Text("LaraDroid", fontWeight = FontWeight.Bold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -358,11 +359,10 @@ private fun SitesScreen(
     if (sites.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    Icons.Default.Language,
+                Image(
+                    painter = painterResource(R.drawable.ic_app_logo),
                     contentDescription = null,
-                    modifier = Modifier.size(56.dp),
-                    tint = MaterialTheme.colorScheme.primary
+                    modifier = Modifier.size(96.dp)
                 )
                 Spacer(Modifier.height(16.dp))
                 Text("No sites yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
