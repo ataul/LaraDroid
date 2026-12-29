@@ -1,5 +1,6 @@
 package com.laradroid.app.runtime
 
+import android.os.ParcelFileDescriptor
 import com.laradroid.app.model.Site
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -8,57 +9,51 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.io.BufferedWriter
 import java.io.File
-import java.io.InputStreamReader
-
-/** Result of a Tab press: the new input line and, if ambiguous, the matching names. */
-data class Completion(val text: String, val candidates: List<String>)
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CodingErrorAction
 
 /**
- * A Termux-like shell session. One `/system/bin/sh` process stays alive for
- * the whole session, so `cd`, variables and shell functions persist. Output
- * goes through [TerminalBuffer] which understands ANSI colors and cursor
- * control. After each command a hidden marker reports the exit code and the
- * working folder, so the session knows when the prompt is ready again.
+ * A Termux-like shell session. One `/system/bin/sh` process runs on a real
+ * pseudo-terminal (PTY), so line editing, colors, Ctrl+C, tab completion,
+ * history and full-screen programs such as `top` or `nano` work the usual way.
+ * Output goes through [TerminalBuffer], which understands ANSI escape codes.
  */
 class TerminalSession(
     private val rt: RuntimeManager,
     private val site: Site,
     private val scope: CoroutineScope,
-    cols: Int = 80
+    cols: Int = 80,
+    rows: Int = 24
 ) {
     private val siteDir = File(site.dir).canonicalFile
     private val buffer = TerminalBuffer(cols.coerceIn(20, 400))
     val cols: Int get() = buffer.cols
 
+    @Volatile private var rows: Int = rows.coerceIn(5, 200)
+
     private val _screen = MutableStateFlow(buffer.snapshot())
     val screen: StateFlow<TerminalScreen> = _screen.asStateFlow()
-    private val _busy = MutableStateFlow(false)
-    val busy: StateFlow<Boolean> = _busy.asStateFlow()
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
-    private val history = mutableListOf<String>()
-    val historySize: Int get() = history.size
-    fun historyAt(index: Int): String? = history.getOrNull(index)
-
-    @Volatile private var cwd: File = siteDir
-    @Volatile private var process: Process? = null
-    @Volatile private var writer: BufferedWriter? = null
+    @Volatile private var fd: Int = -1
+    @Volatile private var pid: Int = -1
+    @Volatile private var descriptor: ParcelFileDescriptor? = null
+    @Volatile private var input: FileOutputStream? = null
     @Volatile private var closed = false
     private var job: Job? = null
     private var started = false
-    private var pendingLine: String? = null
-
-    private var markerSeen = false
-    private val markerBuf = StringBuilder()
-    private val outBuf = StringBuilder()
     private val writeLock = Any()
 
     val prompt: String
         get() {
-            val path = cwd.absolutePath
+            val path = siteDir.absolutePath
             val homePath = rt.home.canonicalFile.absolutePath
             val shown = when {
                 path == homePath -> "~"
@@ -81,33 +76,48 @@ class TerminalSession(
                         "TERM" to "xterm-256color",
                         "COLORTERM" to "truecolor",
                         "PWD" to siteDir.absolutePath,
-                        "PS1" to "",
-                        "COLUMNS" to buffer.cols.toString()
+                        "COLUMNS" to buffer.cols.toString(),
+                        "LINES" to rows.toString()
                     )
-                )
-                val pb = ProcessBuilder("/system/bin/sh")
-                    .directory(siteDir)
-                    .redirectErrorStream(true)
-                pb.environment().putAll(env)
-                val proc = pb.start()
-                val w = proc.outputStream.bufferedWriter(Charsets.UTF_8)
+                ).map { "${it.key}=${it.value}" }.toTypedArray()
+
+                val result = Pty.open("/system/bin/sh", siteDir.absolutePath, env, buffer.cols, rows)
+                    ?: throw IOException("Cannot create pseudo-terminal")
+                val masterFd = result[0]
+                val childPid = result[1]
+                val localDescriptor = ParcelFileDescriptor.adoptFd(masterFd)
+                val out = FileOutputStream(localDescriptor.fileDescriptor)
+                val incoming = FileInputStream(localDescriptor.fileDescriptor)
                 synchronized(writeLock) {
-                    process = proc
-                    writer = w
+                    fd = masterFd
+                    pid = childPid
+                    descriptor = localDescriptor
+                    input = out
                 }
-                writeRaw("clear() { printf '\\033[2J\\033[H'; }\n")
-                writeRaw(ShellScripts.prelude(rt.prefix, php = rt.phpBin) + "\n")
-                writeRaw("cd " + ShellScripts.quote(siteDir.absolutePath) + "\n")
-                writeRaw("printf 'LaraDroid terminal · %s\\n' " + ShellScripts.quote(site.name) + "\n")
-                requestMarker()
                 _ready.value = true
 
-                InputStreamReader(proc.inputStream, Charsets.UTF_8).use { reader ->
-                    val chunk = CharArray(4096)
+                // First input goes to the fresh interactive shell. The final clear hides the
+                // startup lines and the first plain prompt.
+                writeRaw(setupCommands())
+
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                val byteBuf = ByteArray(8192)
+                incoming.use { stream ->
                     while (!closed) {
-                        val n = reader.read(chunk)
+                        val n = try {
+                            stream.read(byteBuf)
+                        } catch (e: IOException) {
+                            break
+                        }
                         if (n < 0) break
-                        onOutput(chunk, n)
+                        if (n == 0) continue
+                        val chars = decode(decoder, byteBuf, n)
+                        if (chars.isNotEmpty()) {
+                            buffer.feed(chars)
+                            emit()
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -119,11 +129,12 @@ class TerminalSession(
             } finally {
                 val wasClosed = closed
                 synchronized(writeLock) {
-                    process = null
-                    writer = null
+                    input = null
+                    descriptor = null
+                    fd = -1
+                    pid = -1
                 }
                 started = false
-                _busy.value = false
                 _ready.value = false
                 if (!wasClosed) {
                     buffer.feed("\n[Process completed]\n")
@@ -134,201 +145,78 @@ class TerminalSession(
         job = localJob
     }
 
-    /** Runs a line typed by the user, or passes it to the running program. */
-    fun submit(raw: String) {
-        val line = raw.trim()
-        if (line.isEmpty()) return
-        if (_busy.value) {
-            sendInput(raw)
-            return
-        }
-        history.add(line)
-        when (line) {
-            "help" -> {
-                printLocal(HELP_LINES, withPrompt = true)
-                return
-            }
-            "clear", "cls" -> {
-                clearScreen()
-                return
-            }
-        }
-        if (!started) {
-            pendingLine = line
-            start()
-            return
-        }
-        sendLine(line)
-    }
-
-    /** Sends a raw string to the running program (keys such as ESC). */
+    /** Sends typed text or raw key bytes to the shell or the running program. */
     fun sendRaw(text: String) {
+        if (text.isEmpty()) return
         writeRaw(text)
-        synchronized(writeLock) { runCatching { writer?.flush() } }
-    }
-
-    /** Sends one input line to the running program's standard input. */
-    private fun sendInput(raw: String) {
-        writeRaw(raw + "\n")
-        synchronized(writeLock) { runCatching { writer?.flush() } }
-    }
-
-    /** Stops the running command but keeps the shell alive. */
-    fun interrupt() {
-        if (!_busy.value) return
-        process?.let { Processes.interruptChildren(it) }
+        synchronized(writeLock) { runCatching { input?.flush() } }
     }
 
     fun clearScreen() {
         buffer.clear()
-        if (_ready.value && !_busy.value) buffer.print(prompt)
         emit()
+    }
+
+    /** Tells the pseudo-terminal the new screen size, so programs redraw correctly. */
+    fun resize(newCols: Int, newRows: Int) {
+        val safeCols = newCols.coerceIn(20, 400)
+        val safeRows = newRows.coerceIn(5, 200)
+        if (safeRows == rows) {
+            if (fd >= 0) Pty.resize(fd, safeCols, safeRows)
+            return
+        }
+        rows = safeRows
+        val currentFd = fd
+        if (currentFd >= 0) Pty.resize(currentFd, safeCols, safeRows)
     }
 
     fun cancel() {
         closed = true
-        process?.let { Processes.killTree(it) }
-        process = null
-        synchronized(writeLock) { writer = null }
+        val childPid = pid
+        val localFd = fd
+        synchronized(writeLock) {
+            runCatching { input?.close() }
+            runCatching { descriptor?.close() }
+            input = null
+            descriptor = null
+            fd = -1
+            if (localFd >= 0) runCatching { Pty.kill(childPid, 1) }
+            pid = -1
+        }
         job?.cancel()
         job = null
     }
 
-    /** Tab completion for commands and file paths, relative to the shell folder. */
-    fun complete(line: String): Completion? {
-        if (_busy.value) return null
-        val lastSpace = line.indexOfLast { it.isWhitespace() }
-        val before = line.substring(0, lastSpace + 1)
-        val token = line.substring(lastSpace + 1)
-        val slash = token.lastIndexOf('/')
-        val dirPart = if (slash >= 0) token.substring(0, slash + 1) else ""
-        val namePart = token.substring(slash + 1)
-        val commandPosition = before.isBlank() && slash < 0
-
-        val names: List<String> = if (commandPosition) {
-            val set = sortedSetOf<String>()
-            rt.prefix.resolve("bin").listFiles()?.forEach { if (it.isFile && it.name.startsWith(namePart)) set.add(it.name) }
-            File("/system/bin").listFiles()?.forEach { if (it.isFile && it.name.startsWith(namePart)) set.add(it.name) }
-            BUILTINS.filter { it.startsWith(namePart) }.forEach { set.add(it) }
-            set.toList()
-        } else {
-            val dir = when {
-                dirPart.startsWith("~/") -> File(rt.home, dirPart.substring(2))
-                dirPart.startsWith("~") -> File(rt.home.absolutePath + dirPart.substring(1))
-                dirPart.startsWith("/") -> File(dirPart)
-                else -> File(cwd, dirPart.ifEmpty { "." })
-            }
-            dir.listFiles().orEmpty()
-                .filter { it.name.startsWith(namePart) && (!it.name.startsWith(".") || namePart.startsWith(".")) }
-                .sortedBy { it.name }
-                .map { it.name + if (it.isDirectory) "/" else "" }
-        }
-        if (names.isEmpty()) return null
-
-        val single = names.size == 1
-        val common = if (single) names[0] else longestCommon(names)
-        var newText = before + dirPart + common
-        if (single && !common.endsWith("/")) newText += " "
-        val shown = if (single) emptyList() else names
-        if (shown.isNotEmpty()) {
-            // Keep the typed line visible above the list of matches.
-            buffer.feed(line)
-            buffer.feed("\n" + shown.joinToString("  ") + "\n")
-            buffer.print(prompt)
-            emit()
-        }
-        return Completion(newText, shown)
-    }
-
-    private fun longestCommon(values: List<String>): String {
-        if (values.isEmpty()) return ""
-        var prefix = values[0]
-        for (value in values.drop(1)) {
-            var i = 0
-            while (i < prefix.length && i < value.length && prefix[i] == value[i]) i++
-            prefix = prefix.substring(0, i)
-        }
-        return prefix
-    }
-
-    private fun sendLine(line: String) {
-        val w = writer ?: run {
-            _busy.value = false
-            return
-        }
-        synchronized(writeLock) {
-            _busy.value = true
-            try {
-                w.write(line)
-                w.write("\n")
-                w.write(MARKER_CMD)
-                w.flush()
-            } catch (e: Exception) {
-                _busy.value = false
-            }
-        }
-        rt.log.append("terminal", prompt + line)
-    }
-
-    private fun requestMarker() = writeRaw(MARKER_CMD)
-
     private fun writeRaw(text: String) {
         synchronized(writeLock) {
-            val w = writer ?: return
-            runCatching { w.write(text) }
+            val out = input ?: return
+            runCatching { out.write(text.toByteArray(Charsets.UTF_8)) }
         }
     }
 
-    private fun onOutput(chunk: CharArray, n: Int) {
-        outBuf.setLength(0)
-        for (i in 0 until n) {
-            val c = chunk[i]
-            if (markerSeen) {
-                if (c == MARK_END) {
-                    markerSeen = false
-                    handleMarker(markerBuf.toString())
-                    markerBuf.setLength(0)
-                } else {
-                    markerBuf.append(c)
-                }
-            } else if (c == MARK_START) {
-                if (outBuf.isNotEmpty()) {
-                    buffer.feed(outBuf)
-                    outBuf.setLength(0)
-                }
-                markerSeen = true
-                markerBuf.setLength(0)
-            } else {
-                outBuf.append(c)
-            }
-        }
-        if (outBuf.isNotEmpty()) {
-            buffer.feed(outBuf)
-            outBuf.setLength(0)
-        }
-        emit()
+    private fun decode(decoder: CharsetDecoder, bytes: ByteArray, n: Int): CharSequence {
+        val inBuf = ByteBuffer.wrap(bytes, 0, n)
+        val outBuf = CharBuffer.allocate(n + 8)
+        decoder.decode(inBuf, outBuf, false)
+        outBuf.flip()
+        return outBuf
     }
 
-    private fun handleMarker(payload: String) {
-        val sep = payload.lastIndexOf('|')
-        if (sep >= 0) {
-            val pwd = payload.substring(sep + 1)
-            if (pwd.startsWith("/")) cwd = File(pwd)
-        }
-        buffer.feed("\n")
-        buffer.print(prompt)
-        _busy.value = false
-        emit()
-        val next = pendingLine
-        pendingLine = null
-        if (next != null) sendLine(next)
-    }
-
-    private fun printLocal(lines: List<String>, withPrompt: Boolean) {
-        buffer.feed("\n" + lines.joinToString("\n") + "\n")
-        if (withPrompt) buffer.print(prompt)
-        _busy.value = false
-        emit()
+    private fun setupCommands(): String {
+        val lines = StringBuilder()
+        lines.append("clear() { printf '\\033[2J\\033[H'; }\n")
+        lines.append("help() { printf '%s\\n'")
+        HELP_LINES.forEach { line -> lines.append(" ").append(ShellScripts.quote(line)) }
+        lines.append("; }\n")
+        val prelude = ShellScripts.prelude(rt.prefix, php = rt.phpBin)
+        if (prelude.isNotBlank()) lines.append(prelude).append('\n')
+        lines.append("cd ").append(ShellScripts.quote(siteDir.absolutePath)).append('\n')
+        // mksh expands $PWD each time it draws the prompt. Single quotes keep it live.
+        lines.append("PS1='\${PWD/#\$HOME/~} \$ '\n")
+        lines.append("printf 'LaraDroid terminal · %s\\n' ")
+            .append(ShellScripts.quote(site.name)).append('\n')
+        lines.append("clear\n")
+        return lines.toString()
     }
 
     private fun emit() {
@@ -336,22 +224,11 @@ class TerminalSession(
     }
 
     companion object {
-        private const val MARK_START = '\u001E'
-        private const val MARK_END = '\u001F'
-
-        // Hidden marker: prints the exit code and working folder after a command.
-        private const val MARKER_CMD = "printf '\u001E%s|%s\u001F' \"\$?\" \"\$PWD\"\n"
-
         private val HELP_LINES = listOf(
-            "Real shell session in the site folder. Commands run with the app's PHP, Go and Rust.",
-            "Examples: ls -la, cd app, php artisan route:list, composer install, git status",
+            "Real PTY shell session in the site folder. Commands run with the app's PHP, Go and Rust.",
+            "Examples: ls -la, cd app, php artisan route:list, composer install, git status, top, nano",
             "Keys: CTRL then C stops a command, CTRL then D exits the shell, TAB completes paths,",
             "the arrow keys walk through history, PgUp and PgDn scroll the output."
-        )
-
-        private val BUILTINS = listOf(
-            "cd", "echo", "pwd", "exit", "export", "set", "unset", "alias", "source",
-            "printf", "read", "exec", "command", "type", "true", "false", "test", "clear", "help"
         )
     }
 }

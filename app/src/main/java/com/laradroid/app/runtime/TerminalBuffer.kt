@@ -241,8 +241,39 @@ class TerminalBuffer(val cols: Int) {
             'H', 'f' -> {
                 val row = (param(params, 0, 1) - 1).coerceAtLeast(0)
                 val col = (param(params, 1, 1) - 1).coerceIn(0, cols - 1)
-                cursorRow = row.coerceAtMost(rows.size - 1)
+                cursorRow = row
+                ensureRow(cursorRow)
                 cursorCol = col
+            }
+            'd' -> {
+                cursorRow = (param(params, 0, 1) - 1).coerceAtLeast(0)
+                ensureRow(cursorRow)
+            }
+            'E' -> {
+                cursorRow += param(params, 0, 1)
+                cursorCol = 0
+                ensureRow(cursorRow)
+            }
+            'F' -> {
+                cursorRow = (cursorRow - param(params, 0, 1)).coerceAtLeast(0)
+                cursorCol = 0
+            }
+            'X' -> {
+                val count = param(params, 0, 1)
+                ensureRow(cursorRow)
+                val row = rows[cursorRow]
+                for (i in cursorCol until (cursorCol + count).coerceAtMost(cols)) blank(row, i)
+            }
+            '@' -> {
+                val count = param(params, 0, 1)
+                ensureRow(cursorRow)
+                val row = rows[cursorRow]
+                for (i in cols - 1 downTo cursorCol) {
+                    val from = i - count
+                    row.chars[i] = if (from >= cursorCol) row.chars[from] else ' '
+                    row.fg[i] = if (from >= cursorCol) row.fg[from] else TerminalColors.FG
+                    row.bg[i] = if (from >= cursorCol) row.bg[from] else TerminalColors.BG
+                }
             }
             'P' -> {
                 val count = param(params, 0, 1)

@@ -10,7 +10,6 @@ import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -41,10 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +56,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -79,6 +76,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laradroid.app.model.Site
 import com.laradroid.app.runtime.RuntimeManager
@@ -121,11 +120,9 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
 
     val session = remember(site, rt, cols) { TerminalSession(rt, site, scope, cols) }
     val screen by session.screen.collectAsStateWithLifecycle()
-    val busy by session.busy.collectAsStateWithLifecycle()
     val ready by session.ready.collectAsStateWithLifecycle()
 
     var field by remember { mutableStateOf(TextFieldValue("")) }
-    var historyIndex by remember { mutableIntStateOf(-1) }
     var ctrl by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val focusRequester = remember { FocusRequester() }
@@ -149,108 +146,59 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
         scroll.scrollTo(scroll.maxValue)
     }
 
-    fun submitLine() {
-        val line = field.text
+    fun clearField() {
         field = TextFieldValue("")
-        historyIndex = -1
-        ctrl = false
-        session.submit(line)
     }
 
-    fun doComplete() {
-        if (busy) {
-            session.sendRaw("\t")
-            return
-        }
-        val result = session.complete(field.text) ?: return
-        field = TextFieldValue(result.text, TextRange(result.text.length))
+    /** Turns the change of the hidden input field into bytes for the PTY. */
+    fun sendDiff(old: String, new: String) {
+        var prefix = 0
+        while (prefix < old.length && prefix < new.length && old[prefix] == new[prefix]) prefix++
+        var suffix = 0
+        while (suffix < old.length - prefix && suffix < new.length - prefix &&
+            old[old.length - 1 - suffix] == new[new.length - 1 - suffix]
+        ) suffix++
+        val removed = old.length - prefix - suffix
+        val added = new.substring(prefix, new.length - suffix)
+        if (removed > 0) session.sendRaw("\u007f".repeat(removed))
+        if (added.isNotEmpty()) session.sendRaw(added.replace('\n', '\r'))
     }
 
-    fun moveCursor(delta: Int) {
-        val text = field.text
-        val sel = field.selection
-        val base = if (sel.collapsed) sel.start else if (delta < 0) sel.min else sel.max
-        val pos = (base + delta).coerceIn(0, text.length)
-        field = field.copy(selection = TextRange(pos))
-    }
+    fun ctrlBytes(ch: Char): String = ((ch.uppercaseChar().code and 0x1F)).toChar().toString()
 
-    fun historyUp() {
-        if (session.historySize == 0) return
-        historyIndex = (historyIndex + 1).coerceAtMost(session.historySize - 1)
-        val text = session.historyAt(session.historySize - 1 - historyIndex) ?: return
-        field = TextFieldValue(text, TextRange(text.length))
-    }
-
-    fun historyDown() {
-        if (historyIndex < 0) return
-        historyIndex--
-        val text = if (historyIndex >= 0) {
-            session.historyAt(session.historySize - 1 - historyIndex) ?: ""
-        } else {
-            ""
-        }
-        field = TextFieldValue(text, TextRange(text.length))
-    }
-
-    fun insertKey(key: String) {
-        if (busy) {
-            session.sendRaw(key)
-            return
-        }
-        val text = field.text
-        val start = field.selection.min.coerceIn(0, text.length)
-        val end = field.selection.max.coerceIn(0, text.length)
-        val updated = text.substring(0, start) + key + text.substring(end)
-        field = TextFieldValue(updated, TextRange(start + key.length))
-    }
-
-    fun handleCtrl(ch: Char) {
-        val text = field.text
-        when (ch.lowercaseChar()) {
-            'c' -> if (busy) session.interrupt() else field = TextFieldValue("")
-            'd' -> if (busy) {
-                session.sendRaw("\u0004")
-            } else if (text.isEmpty()) {
-                session.submit("exit")
+    fun sendKey(seq: String) {
+        if (ctrl) {
+            ctrl = false
+            if (seq.length == 1) {
+                session.sendRaw(ctrlBytes(seq[0]))
+                return
             }
-            'l' -> session.clearScreen()
-            'u' -> field = TextFieldValue("")
-            'a' -> field = field.copy(selection = TextRange(0))
-            'e' -> field = field.copy(selection = TextRange(text.length))
-            'k' -> {
-                val start = field.selection.min.coerceIn(0, text.length)
-                field = TextFieldValue(text.substring(0, start), TextRange(start))
-            }
-            'w' -> {
-                val start = field.selection.min.coerceIn(0, text.length)
-                var i = start
-                while (i > 0 && text[i - 1] == ' ') i--
-                while (i > 0 && text[i - 1] != ' ') i--
-                field = TextFieldValue(text.substring(0, i) + text.substring(start), TextRange(i))
-            }
-            'z' -> if (busy) session.sendRaw("\u001a")
-            else -> if (busy) session.sendRaw((ch.code and 0x1F).toChar().toString())
         }
+        session.sendRaw(seq)
     }
 
     fun onKey(key: String) {
         when (key) {
-            "ESC" -> if (busy) session.sendRaw("\u001b")
-            "CTRL" -> ctrl = !ctrl
-            "TAB" -> doComplete()
-            "HOME" -> field = field.copy(selection = TextRange(0))
-            "END" -> field = field.copy(selection = TextRange(field.text.length))
-            "PGUP" -> scope.launch { scroll.animateScrollBy(-lineH * 8f) }
-            "PGDN" -> scope.launch { scroll.animateScrollBy(lineH * 8f) }
-            "←" -> moveCursor(-1)
-            "→" -> moveCursor(1)
-            "↑" -> historyUp()
-            "↓" -> historyDown()
+            "CTRL" -> {
+                ctrl = !ctrl
+                focusRequester.requestFocus()
+                return
+            }
             "KEY" -> {
                 showKeyboard()
                 return
             }
-            else -> insertKey(key)
+            "ESC" -> sendKey("\u001b")
+            "TAB" -> sendKey("\t")
+            "HOME" -> sendKey("\u001b[H")
+            "END" -> sendKey("\u001b[F")
+            "PGUP" -> sendKey("\u001b[5~")
+            "PGDN" -> sendKey("\u001b[6~")
+            "←" -> sendKey("\u001b[D")
+            "↑" -> sendKey("\u001b[A")
+            "↓" -> sendKey("\u001b[B")
+            "→" -> sendKey("\u001b[C")
+            else -> sendKey(key)
         }
         focusRequester.requestFocus()
     }
@@ -317,11 +265,6 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                             maxLines = 1
                         )
                     }
-                    if (busy) {
-                        TextButton(onClick = { session.interrupt() }) {
-                            Text("Stop", color = Color(0xFFF14C4C))
-                        }
-                    }
                     TextButton(onClick = { session.clearScreen() }) {
                         Text("Clear", color = Color(0xFFE5E510))
                     }
@@ -333,6 +276,10 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                         .weight(1f)
                         .background(TERMINAL_BG)
                         .verticalScroll(scroll)
+                        .onSizeChanged { size ->
+                            val newRows = ((size.height - 2 * padPx) / lineH).toInt().coerceAtLeast(5)
+                            session.resize(cols, newRows)
+                        }
                         .pointerInput(Unit) {
                             detectTapGestures { showKeyboard() }
                         }
@@ -376,46 +323,19 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                             }
                         }
 
-                        if (rowCount > 0 && ready) {
+                        if (rowCount > 0 && ready && screen.cursorVisible) {
                             val curRow = screen.cursorRow.coerceIn(0, rowCount - 1)
                             val curCol = screen.cursorCol.coerceIn(0, cols - 1)
                             val top = padPx + curRow * lineH
                             val baseline = top + baselineOffset
-                            if (!busy) {
-                                val typed = field.text.replace("\n", " ")
-                                if (typed.isNotEmpty()) {
-                                    drawPaint.color = TerminalColors.FG
-                                    native.drawText(
-                                        typed,
-                                        0,
-                                        typed.length.coerceAtMost(cols - curCol),
-                                        padPx + curCol * cellW,
-                                        baseline,
-                                        drawPaint
-                                    )
-                                }
-                                val sel = field.selection
-                                val caret = (if (sel.collapsed) sel.start else sel.end)
-                                    .coerceIn(0, typed.length)
-                                val caretCol = (curCol + caret).coerceAtMost(cols - 1)
-                                val x = padPx + caretCol * cellW
-                                fillPaint.color = CURSOR_COLOR
-                                native.drawRect(x, top, x + cellW, top + lineH, fillPaint)
-                                if (caret < typed.length) {
-                                    drawPaint.color = TerminalColors.BG
-                                    native.drawText(
-                                        typed,
-                                        caret,
-                                        caret + 1,
-                                        x,
-                                        baseline,
-                                        drawPaint
-                                    )
-                                }
-                            } else if (screen.cursorVisible) {
-                                val x = padPx + curCol * cellW
-                                fillPaint.color = 0x66E5E5E5
-                                native.drawRect(x, top, x + cellW, top + lineH, fillPaint)
+                            val x = padPx + curCol * cellW
+                            fillPaint.color = CURSOR_COLOR
+                            native.drawRect(x, top, x + cellW, top + lineH, fillPaint)
+                            val row = screen.rows.getOrNull(curRow)
+                            val under = row?.text?.getOrNull(curCol)
+                            if (under != null && under != ' ') {
+                                drawPaint.color = TerminalColors.BG
+                                native.drawText(under.toString(), x, baseline, drawPaint)
                             }
                         }
                     }
@@ -448,15 +368,13 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                         if (ctrl) {
                             ctrl = false
                             val added = insertedChar(old, new)
-                            if (added != null) handleCtrl(added)
+                            if (added != null) session.sendRaw(ctrlBytes(added))
+                            field = field.copy(selection = TextRange(old.length))
                         } else {
-                            val cut = new.indexOfFirst { it == '\n' || it == '\r' }
-                            if (cut >= 0) {
-                                val line = new.substring(0, cut)
-                                val rest = new.substring(cut + 1).replace("\n", " ").replace("\r", " ")
-                                field = TextFieldValue(rest, TextRange(rest.length))
-                                historyIndex = -1
-                                session.submit(line)
+                            sendDiff(old, new)
+                            // Keep the IME buffer small: newlines end the command line.
+                            if (new.contains('\n')) {
+                                field = TextFieldValue("")
                             } else {
                                 field = value
                             }
@@ -468,17 +386,29 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                         .onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (event.nativeKeyEvent.keyCode) {
-                                AndroidKeyEvent.KEYCODE_DPAD_UP -> {
-                                    historyUp(); true
-                                }
-                                AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
-                                    historyDown(); true
-                                }
-                                AndroidKeyEvent.KEYCODE_TAB -> {
-                                    doComplete(); true
+                                AndroidKeyEvent.KEYCODE_DEL -> {
+                                    session.sendRaw("\u007f"); true
                                 }
                                 AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                                    submitLine(); true
+                                    sendKey("\r"); clearField(); true
+                                }
+                                AndroidKeyEvent.KEYCODE_DPAD_UP -> {
+                                    sendKey("\u001b[A"); true
+                                }
+                                AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    sendKey("\u001b[B"); true
+                                }
+                                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    sendKey("\u001b[D"); true
+                                }
+                                AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    sendKey("\u001b[C"); true
+                                }
+                                AndroidKeyEvent.KEYCODE_TAB -> {
+                                    sendKey("\t"); true
+                                }
+                                AndroidKeyEvent.KEYCODE_ESCAPE -> {
+                                    sendKey("\u001b"); true
                                 }
                                 else -> false
                             }
@@ -492,7 +422,11 @@ fun TerminalDialog(site: Site, rt: RuntimeManager, onDismiss: () -> Unit) {
                         autoCorrect = false,
                         keyboardType = KeyboardType.Ascii
                     ),
-                    keyboardActions = KeyboardActions(onDone = { submitLine() })
+                    keyboardActions = KeyboardActions(onDone = {
+                        sendKey("\r")
+                        clearField()
+                        focusRequester.requestFocus()
+                    })
                 )
             }
         }
