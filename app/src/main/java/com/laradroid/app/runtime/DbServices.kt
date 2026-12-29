@@ -115,11 +115,17 @@ class DbServices(private val rt: RuntimeManager) {
 
         val deadline = System.currentTimeMillis() + 30_000
         while (System.currentTimeMillis() < deadline) {
-            if (portOpen(portOf(type))) {
-                setState(type, DbServiceState(running = true))
-                rt.log.append(logTag(type), "${type.label} is running")
-                onProgress("${type.label} started")
-                return@withContext
+            if (portOpen(portOf(type)) && process.isAlive) {
+                // Give the server a moment to stay up; a process that opens the
+                // port and then crashes (e.g. missing privilege tables) must not
+                // be reported as running.
+                Thread.sleep(500)
+                if (process.isAlive && portOpen(portOf(type))) {
+                    setState(type, DbServiceState(running = true))
+                    rt.log.append(logTag(type), "${type.label} is running")
+                    onProgress("${type.label} started")
+                    return@withContext
+                }
             }
             if (!process.isAlive) break
             Thread.sleep(250)

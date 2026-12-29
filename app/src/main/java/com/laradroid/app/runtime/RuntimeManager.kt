@@ -198,11 +198,19 @@ class RuntimeManager(private val context: Context) {
     private fun doInitMariaDb(): Int {
         val script = File(prefix, "bin/mariadb-install-db")
         if (!script.isFile) return -1
+        // Termux's mariadb-install-db hard-codes /data/data/com.termux/files/usr paths.
+        // Rewrite them to this app's prefix (and fix the shebang) so it can run here.
+        runCatching {
+            val original = script.readText()
+            val patched = original
+                .replace("#!/data/data/com.termux/files/usr/bin/sh", "#!/system/bin/sh")
+                .replace("/data/data/com.termux/files/usr", prefix.absolutePath)
+            if (patched != original) script.writeText(patched)
+        }
         return try {
             val code = runCommand(
                 command = listOf(
                     "/system/bin/sh", script.absolutePath,
-                    "--basedir=${prefix.absolutePath}",
                     "--datadir=${mariaData.absolutePath}",
                     "--auth-root-authentication-method=normal"
                 ),
