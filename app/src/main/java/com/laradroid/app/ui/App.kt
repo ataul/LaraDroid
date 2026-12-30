@@ -747,6 +747,8 @@ private fun RuntimesScreen(
         RUNTIME_META.forEach { meta ->
             val info = runtimes[meta.type]
             val activePhp = if (meta.type == RuntimeType.PHP) phpVersions.firstOrNull { it.active } else null
+            val isDb = meta.type == RuntimeType.MARIADB || meta.type == RuntimeType.POSTGRESQL
+            var dbMenuOpen by remember(meta.type) { mutableStateOf(false) }
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -772,6 +774,49 @@ private fun RuntimesScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                            }
+                        }
+                        if (info?.installed == true && isDb) {
+                            Box {
+                                IconButton(onClick = { dbMenuOpen = true }) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = "Database actions",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = dbMenuOpen,
+                                    onDismissRequest = { dbMenuOpen = false }
+                                ) {
+                                    if (dbStates[meta.type]?.running == true) {
+                                        DropdownMenuItem(
+                                            text = { Text("Stop") },
+                                            leadingIcon = { Icon(Icons.Default.Stop, contentDescription = null) },
+                                            onClick = {
+                                                dbMenuOpen = false
+                                                onStopDb(meta.type)
+                                            }
+                                        )
+                                    } else {
+                                        DropdownMenuItem(
+                                            text = { Text("Start") },
+                                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                                            onClick = {
+                                                dbMenuOpen = false
+                                                onStartDb(meta.type)
+                                            }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Set root password") },
+                                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                        onClick = {
+                                            dbMenuOpen = false
+                                            passwordType = meta.type
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -866,31 +911,11 @@ private fun RuntimesScreen(
                                 Text("Edit php.ini")
                             }
                         }
-                        if (info?.installed == true &&
-                            (meta.type == RuntimeType.MARIADB || meta.type == RuntimeType.POSTGRESQL)
-                        ) {
-                            if (dbStates[meta.type]?.running == true) {
-                                OutlinedButton(onClick = { onStopDb(meta.type) }) {
-                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Stop")
-                                }
-                            } else {
-                                Button(onClick = { onStartDb(meta.type) }) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Start")
-                                }
-                            }
+                        if (info?.installed == true && isDb) {
                             OutlinedButton(onClick = { onManageDb(meta.type) }) {
                                 Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Manage databases")
-                            }
-                            OutlinedButton(onClick = { passwordType = meta.type }) {
-                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Set root password")
                             }
                         }
                     }

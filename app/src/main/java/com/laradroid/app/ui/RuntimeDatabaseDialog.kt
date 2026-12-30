@@ -42,6 +42,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -342,6 +344,11 @@ fun RuntimeDatabaseDialog(
     val session = remember(type, rt, db) { RuntimeDatabaseSession(type, rt, db, scope) }
     val state by session.state.collectAsStateWithLifecycle()
     var openDatabase by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(session) { session.connect() }
+    DisposableEffect(session) {
+        onDispose { session.close() }
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
