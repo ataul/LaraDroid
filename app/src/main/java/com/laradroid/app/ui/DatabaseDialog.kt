@@ -315,26 +315,39 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState, onImportClic
             Spacer(Modifier.width(6.dp))
             Text("Import SQL file")
         }
-        if (selected.isNotEmpty()) {
+        if (state.tables.isNotEmpty()) {
+            val allSelected = selected.size == state.tables.size
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${selected.size} selected",
+                    if (selected.isEmpty()) "${state.tables.size} table(s)" else "${selected.size} selected",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = { session.clearTableSelection() }, enabled = actionsEnabled) {
-                    Text("Clear")
-                }
-                Button(
-                    onClick = { confirmDrop = true },
-                    enabled = actionsEnabled,
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    )
+                TextButton(
+                    onClick = {
+                        if (allSelected) session.clearTableSelection() else session.selectAllTables()
+                    },
+                    enabled = actionsEnabled
                 ) {
-                    Text("Drop selected (${selected.size})")
+                    Text(if (allSelected) "Deselect all" else "Select all")
+                }
+                if (selected.isNotEmpty()) {
+                    if (!allSelected) {
+                        TextButton(onClick = { session.clearTableSelection() }, enabled = actionsEnabled) {
+                            Text("Clear")
+                        }
+                    }
+                    Button(
+                        onClick = { confirmDrop = true },
+                        enabled = actionsEnabled,
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    ) {
+                        Text("Drop selected (${selected.size})")
+                    }
                 }
             }
         }

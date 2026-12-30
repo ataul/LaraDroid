@@ -16,15 +16,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -54,6 +63,7 @@ internal fun DatabaseTablePane(session: DatabaseSession, state: DbUiState) {
     var changeTarget by remember(table) { mutableStateOf<ColumnInfo?>(null) }
     var dropTarget by remember(table) { mutableStateOf<ColumnInfo?>(null) }
     var deleteRowTarget by remember(table) { mutableStateOf<List<String?>?>(null) }
+    var confirmDeleteRows by remember(table) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -92,7 +102,8 @@ internal fun DatabaseTablePane(session: DatabaseSession, state: DbUiState) {
                 table = table,
                 onAddRow = { rowEditor = RowEditTarget(null) },
                 onEditRow = { row -> rowEditor = RowEditTarget(row) },
-                onDeleteRow = { row -> deleteRowTarget = row }
+                onDeleteRow = { row -> deleteRowTarget = row },
+                onDeleteSelected = { confirmDeleteRows = true }
             )
         } else {
             TableSchemaTab(
@@ -127,6 +138,35 @@ internal fun DatabaseTablePane(session: DatabaseSession, state: DbUiState) {
     }
     dropTarget?.let { col ->
         DropColumnDialog(session, table, col, onDismiss = { dropTarget = null })
+    }
+    if (confirmDeleteRows) {
+        val rows = state.selectedRows.sorted().mapNotNull { state.data?.rows?.getOrNull(it) }
+        AlertDialog(
+            onDismissRequest = { confirmDeleteRows = false },
+            title = { Text("Delete ${rows.size} row(s)?") },
+            text = {
+                Text(
+                    "This permanently deletes the selected rows. It cannot be undone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteRows = false
+                        session.deleteSelectedRows(table, state.columns, rows)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteRows = false }) { Text("Cancel") }
+            }
+        )
     }
     deleteRowTarget?.let { row ->
         val pk = state.columns.filter { it.primaryKey }
@@ -164,25 +204,40 @@ private fun TableDataTab(
     table: String,
     onAddRow: () -> Unit,
     onEditRow: (List<String?>) -> Unit,
-    onDeleteRow: (List<String?>) -> Unit
+    onDeleteRow: (List<String?>) -> Unit,
+    onDeleteSelected: () -> Unit
 ) {
     val columns = state.columns
     val result = state.data
     val pk = columns.filter { it.primaryKey }
+    val selectedRows = state.selectedRows
     val scroll = rememberScrollState()
 
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onAddRow, enabled = state.busy == null && columns.isNotEmpty()) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Add row")
+            FilledTonalIconButton(
+                onClick = onAddRow,
+                enabled = state.busy == null && columns.isNotEmpty()
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Add row")
             }
-            Spacer(Modifier.weight(1f))
-            Text(
-                state.totalRows?.let { "$it row(s)" } ?: "",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            Spacer(Modifier.width(8.dp))
+            OutlinedTextField(
+                value = state.rowFilter,
+                onValueChange = { session.setRowFilter(it) },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Search rows", style = MaterialTheme.typography.bodySmall) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (state.rowFilter.isNotEmpty()) {
+                        IconButton(onClick = { session.clearRowFilter() }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                textStyle = MaterialTheme.typography.bodySmall
             )
         }
         Spacer(Modifier.height(4.dp))
@@ -204,9 +259,46 @@ private fun TableDataTab(
                 modifier = Modifier.padding(vertical = 4.dp)
             )
         }
+        if (pk.isNotEmpty() && result.rows.isNotEmpty()) {
+            val allSelected = result.rows.indices.all { it in selectedRows }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (selectedRows.isEmpty()) "Select rows to delete" else "${selectedRows.size} selected",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        if (allSelected) session.clearRowSelection()
+                        else session.selectAllRows(result.rows.size)
+                    },
+                    enabled = state.busy == null
+                ) {
+                    Text(if (allSelected) "Deselect all" else "Select all")
+                }
+                if (selectedRows.isNotEmpty()) {
+                    IconButton(onClick = onDeleteSelected, enabled = state.busy == null) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "Delete selected (${selectedRows.size})",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            state.totalRows?.let { total ->
+                if (state.rowFilter.isNotBlank()) "$total matching row(s)" else "$total row(s)"
+            } ?: "",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.End)
+        )
         if (result.rows.isEmpty()) {
             Text(
-                "This table has no rows.",
+                if (state.rowFilter.isNotBlank()) "No rows match this search." else "This table has no rows.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 12.dp)
@@ -217,13 +309,30 @@ private fun TableDataTab(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 result.rows.forEachIndexed { index, row ->
+                    val isSelected = index in selectedRows
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelected) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
+                        ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = pk.isNotEmpty()) { onEditRow(row) }
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = pk.isNotEmpty() && state.busy == null) {
+                            if (selectedRows.isNotEmpty()) session.toggleRowSelection(index)
+                            else onEditRow(row)
+                        }
                     ) {
                         Column(Modifier.padding(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (pk.isNotEmpty()) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        enabled = state.busy == null,
+                                        onCheckedChange = { session.toggleRowSelection(index) }
+                                    )
+                                }
                                 Text(
                                     "#${state.page * DB_PAGE_SIZE + index + 1}",
                                     style = MaterialTheme.typography.labelSmall,
@@ -231,9 +340,19 @@ private fun TableDataTab(
                                     modifier = Modifier.weight(1f)
                                 )
                                 if (pk.isNotEmpty()) {
-                                    TextButton(onClick = { onEditRow(row) }) { Text("Edit") }
-                                    TextButton(onClick = { onDeleteRow(row) }) {
-                                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                                    IconButton(onClick = { onEditRow(row) }, enabled = state.busy == null) {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = "Edit row",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteRow(row) }, enabled = state.busy == null) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Delete row",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
                                     }
                                 }
                             }

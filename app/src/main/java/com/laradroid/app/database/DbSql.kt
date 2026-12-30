@@ -36,16 +36,55 @@ object DbQueries {
         }
     }
 
-    fun selectPage(engine: DbEngine, table: String, columns: List<ColumnInfo>, page: Int, pageSize: Int): String {
+    fun selectPage(
+        engine: DbEngine,
+        table: String,
+        columns: List<ColumnInfo>,
+        page: Int,
+        pageSize: Int,
+        filter: String = ""
+    ): String {
         val pk = columns.filter { it.primaryKey }
         val order = if (pk.isEmpty()) "" else " ORDER BY " +
             pk.joinToString(", ") { SqlText.quoteIdentifier(it.name, engine) }
         val offset = page.coerceAtLeast(0) * pageSize
-        return "SELECT * FROM ${tableRef(engine, table)}$order LIMIT $pageSize OFFSET $offset"
+        val where = filterWhere(engine, columns, filter)
+        return "SELECT * FROM ${tableRef(engine, table)}$where$order LIMIT $pageSize OFFSET $offset"
     }
 
-    fun count(engine: DbEngine, table: String): String =
-        "SELECT COUNT(*) AS total FROM ${tableRef(engine, table)}"
+    fun count(
+        engine: DbEngine,
+        table: String,
+        columns: List<ColumnInfo> = emptyList(),
+        filter: String = ""
+    ): String {
+        val where = filterWhere(engine, columns, filter)
+        return "SELECT COUNT(*) AS total FROM ${tableRef(engine, table)}$where"
+    }
+
+    /** Builds a case-insensitive text match on every column. Blank filter gives no WHERE clause. */
+    private fun filterWhere(engine: DbEngine, columns: List<ColumnInfo>, filter: String): String {
+        val query = filter.trim()
+        if (query.isEmpty() || columns.isEmpty()) return ""
+        val pattern = SqlText.literal("%${escapeLike(query)}%", engine)
+        val escape = SqlText.literal("\\", engine)
+        val parts = columns.joinToString(" OR ") { col ->
+            val id = SqlText.quoteIdentifier(col.name, engine)
+            val text = when (engine) {
+                DbEngine.MARIADB -> "CAST($id AS CHAR)"
+                else -> "CAST($id AS TEXT)"
+            }
+            "LOWER($text) LIKE LOWER($pattern) ESCAPE $escape"
+        }
+        return " WHERE ($parts)"
+    }
+
+    private fun escapeLike(value: String): String = buildString {
+        for (ch in value) {
+            if (ch == '\\' || ch == '%' || ch == '_') append('\\')
+            append(ch)
+        }
+    }
 
     fun insert(engine: DbEngine, table: String, values: List<Pair<String, CellValue>>): String {
         val used = values.filter { it.second !is CellValue.Default }

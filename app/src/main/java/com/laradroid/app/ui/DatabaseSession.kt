@@ -18,6 +18,8 @@ import com.laradroid.app.runtime.DbServices
 import com.laradroid.app.runtime.RuntimeManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,7 +59,9 @@ data class DbUiState(
     val sqlResults: List<StatementOutcome> = emptyList(),
     val sqlRunning: Boolean = false,
     val sqlImport: SqlImportState? = null,
-    val selectedTables: Set<String> = emptySet()
+    val selectedTables: Set<String> = emptySet(),
+    val selectedRows: Set<Int> = emptySet(),
+    val rowFilter: String = ""
 )
 
 /** Holds the database connection and all actions for one site's database dialog. */
@@ -71,6 +75,7 @@ class DatabaseSession(
     val state: StateFlow<DbUiState> = _state.asStateFlow()
 
     private var client: DbClient? = null
+    private var searchJob: Job? = null
 
     fun connect() {
         closeClient()
@@ -169,6 +174,80 @@ class DatabaseSession(
         _state.update { it.copy(selectedTables = emptySet()) }
     }
 
+    fun selectAllTables() {
+        _state.update { s -> s.copy(selectedTables = s.tables.map { it.name }.toSet()) }
+    }
+
+    fun toggleRowSelection(index: Int) {
+        _state.update { s ->
+            val next = if (index in s.selectedRows) s.selectedRows - index else s.selectedRows + index
+            s.copy(selectedRows = next)
+        }
+    }
+
+    fun clearRowSelection() {
+        _state.update { it.copy(selectedRows = emptySet()) }
+    }
+
+    fun selectAllRows(count: Int) {
+        _state.update { it.copy(selectedRows = (0 until count).toSet()) }
+    }
+
+    /** Deletes the given rows one by one, then reloads the open table. */
+    fun deleteSelectedRows(
+        table: String,
+        columns: List<ColumnInfo>,
+        rows: List<List<String?>>,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val c = client ?: return
+        val engine = _state.value.config?.engine ?: return
+        if (rows.isEmpty()) return
+        val statements = try {
+            rows.map { DbQueries.delete(engine, table, columns, it) }
+        } catch (e: Exception) {
+            _state.update { it.copy(error = friendly(e)) }
+            onFinished?.invoke(false)
+            return
+        }
+        val page = _state.value.page
+        val filter = _state.value.rowFilter
+        scope.launch {
+            _state.update { it.copy(busy = "Deleting rows…", error = null, notice = null) }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    statements.forEach { c.run(it) }
+                    var nextPage = page
+                    var loaded = loadTableData(c, table, nextPage, filter)
+                    if (nextPage > 0 && loaded.second.rows.isEmpty()) {
+                        nextPage -= 1
+                        loaded = loadTableData(c, table, nextPage, filter)
+                    }
+                    nextPage to loaded
+                }
+                val (nextPage, loaded) = result
+                _state.update { s ->
+                    s.copy(
+                        page = nextPage,
+                        columns = loaded.first,
+                        data = loaded.second,
+                        totalRows = loaded.third,
+                        selectedRows = emptySet(),
+                        notice = "Deleted ${rows.size} row(s)."
+                    )
+                }
+                onFinished?.invoke(true)
+            } catch (e: Exception) {
+                val message = friendly(e)
+                rt.log.append("database", "Delete rows FAILED: $message")
+                _state.update { it.copy(error = message) }
+                onFinished?.invoke(false)
+            } finally {
+                _state.update { it.copy(busy = null) }
+            }
+        }
+    }
+
     /** Drops every selected table or view, then reloads the table list. */
     fun dropSelectedTables() {
         val c = client ?: return
@@ -223,6 +302,8 @@ class DatabaseSession(
         _state.update {
             it.copy(
                 selectedTables = emptySet(),
+                selectedRows = emptySet(),
+                rowFilter = "",
                 openTable = name,
                 tableTab = 0,
                 page = 0,
@@ -237,7 +318,15 @@ class DatabaseSession(
 
     fun closeTable() {
         _state.update {
-            it.copy(openTable = null, columns = emptyList(), data = null, totalRows = null, page = 0)
+            it.copy(
+                openTable = null,
+                columns = emptyList(),
+                data = null,
+                totalRows = null,
+                page = 0,
+                selectedRows = emptySet(),
+                rowFilter = ""
+            )
         }
     }
 
@@ -264,19 +353,34 @@ class DatabaseSession(
         loadTable(table, s.page + 1)
     }
 
+    /** Sets the row search text and reloads the first page after a short delay. */
+    fun setRowFilter(text: String) {
+        _state.update { it.copy(rowFilter = text, selectedRows = emptySet()) }
+        val table = _state.value.openTable ?: return
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            delay(250)
+            loadTable(table, 0)
+        }
+    }
+
+    fun clearRowFilter() = setRowFilter("")
+
     private fun loadTable(table: String, page: Int) {
         val c = client ?: return
+        val filter = _state.value.rowFilter
         scope.launch {
             _state.update { it.copy(busy = "Loading table…", error = null) }
             try {
-                val loaded = withContext(Dispatchers.IO) { loadTableData(c, table, page) }
+                val loaded = withContext(Dispatchers.IO) { loadTableData(c, table, page, filter) }
                 _state.update { s ->
-                    if (s.openTable != table) s
+                    if (s.openTable != table || s.rowFilter != filter) s
                     else s.copy(
                         columns = loaded.first,
                         data = loaded.second,
                         totalRows = loaded.third,
-                        page = page
+                        page = page,
+                        selectedRows = emptySet()
                     )
                 }
             } catch (e: Exception) {
@@ -287,10 +391,15 @@ class DatabaseSession(
         }
     }
 
-    private fun loadTableData(c: DbClient, table: String, page: Int): Triple<List<ColumnInfo>, QueryResult, Long?> {
+    private fun loadTableData(
+        c: DbClient,
+        table: String,
+        page: Int,
+        filter: String = ""
+    ): Triple<List<ColumnInfo>, QueryResult, Long?> {
         val columns = c.columns(table)
-        val data = c.run(DbQueries.selectPage(c.engine, table, columns, page, DB_PAGE_SIZE))
-        val countRows = c.run(DbQueries.count(c.engine, table)).rows
+        val data = c.run(DbQueries.selectPage(c.engine, table, columns, page, DB_PAGE_SIZE, filter))
+        val countRows = c.run(DbQueries.count(c.engine, table, columns, filter)).rows
         val total = countRows.firstOrNull()?.firstOrNull()?.toLongOrNull()
         return Triple(columns, data, total)
     }
@@ -321,12 +430,18 @@ class DatabaseSession(
                 _state.update { it.copy(sqlResults = outcomes, notice = null) }
                 val openTable = _state.value.openTable
                 if (openTable != null) {
+                    val filter = _state.value.rowFilter
                     val loaded = withContext(Dispatchers.IO) {
-                        runCatching { loadTableData(c, openTable, _state.value.page) }.getOrNull()
+                        runCatching { loadTableData(c, openTable, _state.value.page, filter) }.getOrNull()
                     }
                     if (loaded != null) {
                         _state.update {
-                            it.copy(columns = loaded.first, data = loaded.second, totalRows = loaded.third)
+                            it.copy(
+                                columns = loaded.first,
+                                data = loaded.second,
+                                totalRows = loaded.third,
+                                selectedRows = emptySet()
+                            )
                         }
                     }
                 }
@@ -349,12 +464,13 @@ class DatabaseSession(
         val c = client ?: return
         val table = _state.value.openTable
         val page = _state.value.page
+        val filter = _state.value.rowFilter
         scope.launch {
             _state.update { it.copy(busy = "Saving…", error = null, notice = null) }
             try {
                 val refreshed = withContext(Dispatchers.IO) {
                     c.run(sql)
-                    if (table != null) loadTableData(c, table, page) else null
+                    if (table != null) loadTableData(c, table, page, filter) else null
                 }
                 _state.update { s ->
                     if (refreshed != null) {
@@ -362,6 +478,7 @@ class DatabaseSession(
                             columns = refreshed.first,
                             data = refreshed.second,
                             totalRows = refreshed.third,
+                            selectedRows = emptySet(),
                             notice = notice
                         )
                     } else {
