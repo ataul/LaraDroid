@@ -8,6 +8,7 @@ import com.laradroid.app.runtime.RuntimeManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Creates the files of a new site.
@@ -18,7 +19,7 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
     suspend fun create(
         site: Site,
         options: LaravelOptions = LaravelOptions(),
-        onProgress: (String) -> Unit
+        onProgress: (String, Int?) -> Unit
     ) = withContext(Dispatchers.IO) {
         val dir = File(site.dir)
         if (dir.exists()) dir.deleteRecursively()
@@ -35,14 +36,14 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
         site: Site,
         dir: File,
         options: LaravelOptions,
-        onProgress: (String) -> Unit,
+        onProgress: (String, Int?) -> Unit,
         languageFlag: String? = null
     ) {
         val tail = ArrayDeque<String>()
+        onProgress("Preparing Laravel CLI…", 1)
         rt.ensurePhpIni()
         rt.ensureLaravelCli()
         val npmIsNative = rt.isNpmNative()
-        onProgress("Running laravel new…")
         rt.log.append("create:${site.type.key}", "Creating site '${site.name}' in ${dir.absolutePath}")
         val command = mutableListOf(
             rt.laravelBin.absolutePath,
@@ -81,24 +82,51 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
             }
         }
         rt.log.append("create:${site.type.key}", "Command: ${command.joinToString(" ")}")
-        val code = rt.runCommand(
-            command = command,
-            cwd = rt.sitesDir,
-            extraEnv = mapOf(
-                "COMPOSER_PROCESS_TIMEOUT" to "1200",
-                "AI_AGENT" to "laradroid",
-                "LARAVEL_INSTALLER_NO_NODE" to "1"
-            ),
-            onLine = { line ->
-                val clean = line.trimEnd()
-                onProgress(clean.trim().take(180))
-                rt.log.append("laravel", clean)
-                synchronized(tail) {
-                    tail.addLast(clean)
-                    if (tail.size > 60) tail.removeFirst()
-                }
-            }
+        val tracker = ProjectCreationProgress(
+            stages = stagesFor(dir, options, languageFlag),
+            emit = { message, percent -> onProgress(message, percent) }
         )
+        tracker.start()
+        val running = AtomicBoolean(true)
+        val monitor = Thread({
+            while (running.get()) {
+                try {
+                    Thread.sleep(500)
+                } catch (e: InterruptedException) {
+                    break
+                }
+                tracker.poll()
+            }
+        }, "laravel-new-progress").apply { isDaemon = true }
+        monitor.start()
+        val code = try {
+            rt.runCommand(
+                command = command,
+                cwd = rt.sitesDir,
+                extraEnv = mapOf(
+                    "COMPOSER_PROCESS_TIMEOUT" to "1200",
+                    "AI_AGENT" to "laradroid",
+                    "LARAVEL_INSTALLER_NO_NODE" to "1"
+                ),
+                onLine = { line ->
+                    val clean = line.trimEnd()
+                    tracker.onOutputLine(clean)
+                    rt.log.append("laravel", clean)
+                    synchronized(tail) {
+                        tail.addLast(clean)
+                        if (tail.size > 60) tail.removeFirst()
+                    }
+                }
+            )
+        } finally {
+            running.set(false)
+            monitor.interrupt()
+            try {
+                monitor.join(1000)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
         val created = when (languageFlag) {
             "--go" -> File(dir, "go.mod").exists()
             "--rust" -> File(dir, "Cargo.toml").exists()
@@ -115,6 +143,63 @@ class ProjectCreator(private val context: Context, private val rt: RuntimeManage
             if (updated != text) envFile.writeText(updated)
         }
         rt.log.append("create:${site.type.key}", "Site '${site.name}' created")
+        tracker.complete("Project created")
+    }
+
+    private fun stagesFor(
+        dir: File,
+        options: LaravelOptions,
+        languageFlag: String?
+    ): List<ProjectCreationProgress.Stage> {
+        if (languageFlag == "--go" || languageFlag == "--rust") {
+            return listOf(
+                ProjectCreationProgress.Stage("Downloading starter app…", "Starter app downloaded", 35),
+                ProjectCreationProgress.Stage("Installing npm dependencies…", "npm dependencies installed", 65) {
+                    nodeDetail(dir)
+                },
+                ProjectCreationProgress.Stage("Compiling the application…", "Application compiled", 95)
+            )
+        }
+        val stages = mutableListOf(
+            ProjectCreationProgress.Stage("Creating Laravel application…", "Application installed", 50) {
+                composerDetail(dir)
+            },
+            ProjectCreationProgress.Stage("Initializing the application…", "Application initialized", 58)
+        )
+        if (options.starterKit != "none") {
+            stages += ProjectCreationProgress.Stage("Running starter kit hooks…", "Starter kit hooks ran", 61)
+        }
+        stages += ProjectCreationProgress.Stage("Running database migrations…", "Database migrated", 65)
+        if (options.testing != "phpunit") {
+            stages += ProjectCreationProgress.Stage("Setting up Pest…", "Pest installed", 76)
+            stages += ProjectCreationProgress.Stage("Initializing Pest…", "Pest initialized", 82)
+            stages += ProjectCreationProgress.Stage("Fixing test code style…", "Test code style fixed", 85)
+        }
+        if (options.installNode) {
+            stages += ProjectCreationProgress.Stage("Installing npm packages…", "Packages installed", 91) {
+                nodeDetail(dir)
+            }
+            stages += ProjectCreationProgress.Stage("Building assets…", "Assets built", 95)
+        }
+        if (options.boost) {
+            stages += ProjectCreationProgress.Stage("Setting up Laravel Boost…", "Boost installed", 97)
+            stages += ProjectCreationProgress.Stage("Configuring Laravel Boost…", "Boost configured", 98)
+        }
+        return stages
+    }
+
+    private fun composerDetail(dir: File): String? {
+        val count = ProjectCreationProgress.composerPackageCount(dir)
+        return when {
+            count > 0 -> "($count packages)"
+            File(dir, "composer.json").exists() -> "(preparing dependencies)"
+            else -> null
+        }
+    }
+
+    private fun nodeDetail(dir: File): String? {
+        val count = ProjectCreationProgress.nodeModuleCount(dir)
+        return if (count > 0) "($count packages)" else null
     }
 
     private fun copyTemplate(assetDir: String, destDir: File, replacements: Map<String, String>) {

@@ -326,8 +326,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     _busy.value = BusyState("Creating ${type.label} site", "Preparing project…")
-                    ProjectCreator(getApplication(), rt).create(newSite, laravelOptions) { line ->
-                        _busy.value = BusyState("Creating ${type.label} site", line.takeLast(180))
+                    ProjectCreator(getApplication(), rt).create(newSite, laravelOptions) { message, progress ->
+                        _busy.value = BusyState("Creating ${type.label} site", message.take(180), progress)
                     }
                 }
                 val updated = _sites.value + newSite
