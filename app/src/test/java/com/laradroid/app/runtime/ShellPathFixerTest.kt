@@ -62,6 +62,34 @@ class ShellPathFixerTest {
         prefix.deleteRecursively()
     }
 
+    @Test
+    fun patchesAndroidShmemKeySymlinkPathAndCleansKeys() {
+        val prefix = Files.createTempDirectory("shmem-prefix").toFile()
+        val tmp = File(prefix, "tmp").apply { mkdirs() }
+        val lib = File(prefix, "lib/libandroid-shmem.so").apply {
+            parentFile?.mkdirs()
+            val oldPath = "/" + TermuxRepo.TERMUX_PREFIX + "/tmp/ashv_key_%d"
+            writeBytes(byteArrayOf(0x7f, 'E'.code.toByte()) + oldPath.toByteArray(Charsets.US_ASCII) + byteArrayOf(0))
+        }
+
+        assertEquals(1, ShellPathFixer.patchAndroidShmem(prefix, tmp))
+        val bytes = lib.readBytes()
+        val oldPath = "/" + TermuxRepo.TERMUX_PREFIX + "/tmp/ashv_key_%d"
+        assertFalse(String(bytes, Charsets.US_ASCII).contains(oldPath))
+        val expectedDir = ShellPathFixer.shmemKeyDir(tmp)!!
+        assertTrue(String(bytes, Charsets.US_ASCII).contains(expectedDir.absolutePath + "/k%d"))
+        // Already patched: no further change.
+        assertEquals(0, ShellPathFixer.patchAndroidShmem(prefix, tmp))
+
+        val keyDir = expectedDir.apply { mkdirs() }
+        val key = File(keyDir, "k12345").apply { writeText("1") }
+        val other = File(keyDir, "keep.txt").apply { writeText("1") }
+        ShellPathFixer.clearAndroidShmemKeys(tmp)
+        assertFalse(key.exists())
+        assertTrue(other.exists())
+        prefix.deleteRecursively()
+    }
+
     private fun indexOf(data: ByteArray, needle: ByteArray): Int {
         outer@ for (i in 0..data.size - needle.size) {
             for (j in needle.indices) {

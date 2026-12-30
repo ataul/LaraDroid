@@ -78,6 +78,18 @@ class DbServices(private val rt: RuntimeManager) {
             return@withContext
         }
         processes.remove(type)?.let { if (it.isAlive) Processes.killTree(it) }
+        if (type == RuntimeType.POSTGRESQL) rt.preparePostgresShmem()
+
+        if (type == RuntimeType.POSTGRESQL && !rt.postgresInitialized()) {
+            onProgress("Initializing PostgreSQL data…")
+            val initError = rt.ensurePostgresInit()
+            if (initError != null) {
+                val message = "Could not start ${type.label}.\n\n$initError"
+                setState(type, DbServiceState(running = false, error = message))
+                rt.log.append(logTag(type), message)
+                throw IllegalStateException(message)
+            }
+        }
 
         onProgress("Starting ${type.label}…")
         val lines = ArrayDeque<String>()
@@ -145,6 +157,22 @@ class DbServices(private val rt: RuntimeManager) {
                     startInternal(type, emptyList(), onProgress, allowRepair = false)
                     return@withContext
                 }
+            }
+            val brokenPostgres = type == RuntimeType.POSTGRESQL && allowRepair &&
+                extraArgs.isEmpty() &&
+                (tail.contains("could not find the database system") ||
+                    tail.contains("pg_control") ||
+                    tail.contains("not a valid data directory") ||
+                    tail.contains("database files are incompatible"))
+            if (brokenPostgres) {
+                rt.log.append(logTag(type), "PostgreSQL data is missing or broken. Recreating it.")
+                onProgress("Repairing PostgreSQL data…")
+                val initError = rt.ensurePostgresInit(reset = true)
+                if (initError == null) {
+                    startInternal(type, emptyList(), onProgress, allowRepair = false)
+                    return@withContext
+                }
+                rt.log.append(logTag(type), initError)
             }
             val message = "Could not start ${type.label}." + if (tail.isNotBlank()) "\n\n$tail" else ""
             setState(type, DbServiceState(running = false, error = message))

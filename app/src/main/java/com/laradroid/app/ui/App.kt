@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -616,16 +617,18 @@ private fun SiteCard(
                     Surface(
                         color = Color(0xFF1F2937),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
                     ) {
-                        Text(
-                            text = state.logs.takeLast(25).joinToString("\n"),
-                            modifier = Modifier.padding(10.dp).verticalScroll(rememberScrollState()),
-                            color = Color(0xFFE5E7EB),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = state.logs.takeLast(25).joinToString("\n"),
+                                modifier = Modifier.padding(10.dp).verticalScroll(rememberScrollState()),
+                                color = Color(0xFFE5E7EB),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
                     }
                 }
             }
@@ -1132,6 +1135,13 @@ private fun LogsScreen(
 ) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
+    val pageSize = 200
+    val lines = remember(logText) { logText.lines() }
+    var pageCount by remember { mutableStateOf(1) }
+    val shownCount = minOf(lines.size, pageCount * pageSize)
+    val shownText = remember(lines, shownCount) {
+        if (lines.size <= shownCount) logText else lines.takeLast(shownCount).joinToString("\n")
+    }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Log file", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1166,19 +1176,26 @@ private fun LogsScreen(
             LaunchedEffect(logText) {
                 scroll.scrollTo(scroll.maxValue)
             }
+            if (lines.size > shownCount) {
+                TextButton(onClick = { pageCount++ }) {
+                    Text("Load earlier (${lines.size - shownCount} more lines)")
+                }
+            }
             Surface(
                 color = Color(0xFF1F2937),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().weight(1f)
             ) {
-                Text(
-                    text = logText,
-                    modifier = Modifier.padding(10.dp).verticalScroll(scroll),
-                    color = Color(0xFFE5E7EB),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp
-                )
+                SelectionContainer {
+                    Text(
+                        text = shownText,
+                        modifier = Modifier.padding(10.dp).verticalScroll(scroll),
+                        color = Color(0xFFE5E7EB),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
             }
         }
     }

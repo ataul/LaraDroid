@@ -133,15 +133,18 @@ class RuntimeManager(private val context: Context) {
     @Synchronized
     fun ensureShellFix() {
         refreshGoResolvConf()
-        val marker = File(prefix, ".laradroid-shellfix-2")
+        val marker = File(prefix, ".laradroid-shellfix-3")
         if (marker.exists()) return
         try {
             val changed = ShellPathFixer.patch(prefix)
             val dnsChanged = ShellPathFixer.patchGoResolvConf(prefix)
+            val shmemChanged = ShellPathFixer.patchAndroidShmem(prefix, tmp)
             refreshGoResolvConf()
+            ShellPathFixer.clearAndroidShmemKeys(tmp)
             marker.writeText("ok")
             if (changed > 0) log.append("runtime", "Fixed shell path in $changed files")
             if (dnsChanged > 0) log.append("runtime", "Fixed Go DNS config in $dnsChanged files")
+            if (shmemChanged > 0) log.append("runtime", "Fixed libandroid-shmem tmp path")
         } catch (e: Exception) {
             log.append("runtime", "Shell path fix failed: ${e.message}")
         }
@@ -152,13 +155,27 @@ class RuntimeManager(private val context: Context) {
         try {
             val changed = ShellPathFixer.patch(prefix)
             val dnsChanged = ShellPathFixer.patchGoResolvConf(prefix)
+            val shmemChanged = ShellPathFixer.patchAndroidShmem(prefix, tmp)
             refreshGoResolvConf()
-            File(prefix, ".laradroid-shellfix-2").writeText("ok")
+            ShellPathFixer.clearAndroidShmemKeys(tmp)
+            File(prefix, ".laradroid-shellfix-3").writeText("ok")
             if (changed > 0) log.append("runtime", "Fixed shell path in $changed files")
             if (dnsChanged > 0) log.append("runtime", "Fixed Go DNS config in $dnsChanged files")
+            if (shmemChanged > 0) log.append("runtime", "Fixed libandroid-shmem tmp path")
         } catch (e: Exception) {
             log.append("runtime", "Shell path fix failed: ${e.message}")
         }
+    }
+
+    /**
+     * PostgreSQL calls shmget() even with shared_memory_type=mmap. Make sure
+     * libandroid-shmem points its key symlinks into our tmp folder before any
+     * PostgreSQL binary runs, and remove stale symlinks from dead processes.
+     */
+    @Synchronized
+    fun preparePostgresShmem() {
+        runCatching { ShellPathFixer.patchAndroidShmem(prefix, tmp) }
+        runCatching { ShellPathFixer.clearAndroidShmemKeys(tmp) }
     }
 
     /**
@@ -228,7 +245,7 @@ class RuntimeManager(private val context: Context) {
             }
             RuntimeType.POSTGRESQL -> {
                 pgData.mkdirs()
-                initPostgres()
+                ensurePostgresInit()
                 File(prefix, ".laradroid-${type.key}").writeText(version)
             }
         }
@@ -299,12 +316,39 @@ class RuntimeManager(private val context: Context) {
         return code == 0
     }
 
-    private fun initPostgres() {
-        if (File(pgData, "PG_VERSION").isFile) return
+    fun postgresInitialized(): Boolean =
+        File(pgData, "PG_VERSION").isFile && File(pgData, "global/pg_control").isFile
+
+    /**
+     * Creates the PostgreSQL data directory when it is missing or incomplete.
+     * A directory left over from a failed initdb is moved aside (not deleted)
+     * to data/postgresql-backup-<time>. Set [reset] to force a fresh cluster.
+     * Returns null on success, or a short error message with initdb output.
+     */
+    @Synchronized
+    fun ensurePostgresInit(reset: Boolean = false): String? {
+        if (!reset && postgresInitialized()) return null
         val initdb = File(prefix, "bin/initdb")
-        if (!initdb.isFile) return
-        try {
-            val code = runCommand(
+        if (!initdb.isFile) {
+            val message = "PostgreSQL initdb was not found in the prefix."
+            log.append("postgresql", message)
+            return message
+        }
+        val hasFiles = pgData.list()?.isNotEmpty() == true
+        if (pgData.exists() && (reset || hasFiles)) {
+            val backup = File(filesDir, "data/postgresql-backup-${System.currentTimeMillis()}")
+            val moved = pgData.renameTo(backup)
+            if (!moved) {
+                runCatching { pgData.copyRecursively(backup, overwrite = true) }
+                pgData.deleteRecursively()
+            }
+            log.append("postgresql", "Moved old PostgreSQL data to ${backup.absolutePath}")
+        }
+        pgData.mkdirs()
+        preparePostgresShmem()
+        val output = ArrayDeque<String>()
+        val code = try {
+            runCommand(
                 command = listOf(
                     initdb.absolutePath,
                     "-D", pgData.absolutePath,
@@ -315,12 +359,24 @@ class RuntimeManager(private val context: Context) {
                     "--locale=C"
                 ),
                 cwd = home,
-                onLine = { line -> log.append("postgresql", line.trimEnd()) }
+                onLine = { line ->
+                    val clean = line.trimEnd()
+                    log.append("postgresql", clean)
+                    synchronized(output) {
+                        output.addLast(clean)
+                        while (output.size > 40) output.removeFirst()
+                    }
+                }
             )
-            log.append("runtime", "PostgreSQL init exit $code")
         } catch (e: Exception) {
-            log.append("runtime", "PostgreSQL init failed: ${e.message}")
+            val message = "PostgreSQL init failed: ${e.message ?: e}"
+            log.append("runtime", message)
+            return message
         }
+        log.append("runtime", "PostgreSQL init exit $code")
+        if (code == 0 && postgresInitialized()) return null
+        val tail = synchronized(output) { output.takeLast(8).joinToString("\n") }
+        return "PostgreSQL init failed (exit $code)." + if (tail.isNotBlank()) "\n\n$tail" else ""
     }
 
     fun listPhpExtensions(): List<PhpExtensionInfo> =

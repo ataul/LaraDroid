@@ -19,6 +19,8 @@ object ShellPathFixer {
     private const val ANDROID_SHELL = "/system/bin/sh"
     private const val MAX_TEXT_SCRIPT_BYTES = 2_000_000L
     private const val GO_RESOLV_CONF_SUFFIX = "/etc/resolv.conf"
+    private const val ANDROID_SHMEM_LIB = "lib/libandroid-shmem.so"
+    private val SHMEM_KEY_NAME = Regex("^k[0-9]+$")
 
     /** Files that can call a shell. */
     private val BIN_TARGETS = listOf("php", "php-cgi", "phpdbg", "git", "scalar", "git-shell", "curl", "tar")
@@ -44,6 +46,47 @@ object ShellPathFixer {
     }
 
     private fun termuxResolvConfPath(): String = "/" + TermuxRepo.TERMUX_PREFIX + GO_RESOLV_CONF_SUFFIX
+
+    private fun androidShmemKeyFormat(): String =
+        "/" + TermuxRepo.TERMUX_PREFIX + "/tmp/ashv_key_%d"
+
+    /**
+     * Termux's libandroid-shmem puts its SysV shared-memory key symlinks under
+     * the compiled-in Termux tmp path, which does not exist here. When symlink()
+     * fails, shmget() loops forever, so PostgreSQL initdb and postgres hang at
+     * "selecting default max_connections". Use a directory in our own tmp path
+     * instead. The replacement must fit in the compiled-in string.
+     */
+    fun shmemKeyDir(tmpDir: File): File? {
+        val maxDirLength = androidShmemKeyFormat().length - "/k%d".length
+        return listOf(File(tmpDir, "s"), tmpDir)
+            .firstOrNull { it.absolutePath.trimEnd('/').length <= maxDirLength }
+    }
+
+    /** Patches libandroid-shmem.so so key symlinks use [tmpDir]. Returns 1 if changed. */
+    fun patchAndroidShmem(prefix: File, tmpDir: File): Int {
+        val lib = File(prefix, ANDROID_SHMEM_LIB)
+        if (!lib.isFile) return 0
+        val dir = shmemKeyDir(tmpDir) ?: return 0
+        dir.mkdirs()
+        val replacement = dir.absolutePath.trimEnd('/') + "/k%d"
+        val needle = androidShmemKeyFormat()
+        if (replacement.length > needle.length) return 0
+        return try {
+            if (patchFile(lib, needle, replacement)) 1 else 0
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    /** Removes leftover key symlinks that a dead process may have left behind. */
+    fun clearAndroidShmemKeys(tmpDir: File) {
+        val dir = shmemKeyDir(tmpDir) ?: return
+        if (!dir.isDirectory) return
+        dir.listFiles()?.forEach { file ->
+            if (SHMEM_KEY_NAME.matches(file.name)) runCatching { file.delete() }
+        }
+    }
 
     /**
      * Returns the short path used to store Go's resolv.conf inside the app prefix.
