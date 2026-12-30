@@ -789,31 +789,28 @@ private fun RuntimesScreen(
                                     expanded = dbMenuOpen,
                                     onDismissRequest = { dbMenuOpen = false }
                                 ) {
-                                    if (dbStates[meta.type]?.running == true) {
-                                        DropdownMenuItem(
-                                            text = { Text("Stop") },
-                                            leadingIcon = { Icon(Icons.Default.Stop, contentDescription = null) },
-                                            onClick = {
-                                                dbMenuOpen = false
-                                                onStopDb(meta.type)
-                                            }
-                                        )
-                                    } else {
-                                        DropdownMenuItem(
-                                            text = { Text("Start") },
-                                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                                            onClick = {
-                                                dbMenuOpen = false
-                                                onStartDb(meta.type)
-                                            }
-                                        )
-                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Manage databases") },
+                                        leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null) },
+                                        onClick = {
+                                            dbMenuOpen = false
+                                            onManageDb(meta.type)
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Set root password") },
                                         leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                                         onClick = {
                                             dbMenuOpen = false
                                             passwordType = meta.type
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Reinstall") },
+                                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                        onClick = {
+                                            dbMenuOpen = false
+                                            onInstall(meta.type)
                                         }
                                     )
                                 }
@@ -895,8 +892,10 @@ private fun RuntimesScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(onClick = { onInstall(meta.type) }) {
-                            Text(if (info?.installed == true) "Reinstall" else "Install")
+                        if (!isDb || info?.installed != true) {
+                            Button(onClick = { onInstall(meta.type) }) {
+                                Text(if (info?.installed == true) "Reinstall" else "Install")
+                            }
                         }
                         if (meta.type == RuntimeType.PHP) {
                             OutlinedButton(onClick = onManagePhpVersions) {
@@ -912,10 +911,18 @@ private fun RuntimesScreen(
                             }
                         }
                         if (info?.installed == true && isDb) {
-                            OutlinedButton(onClick = { onManageDb(meta.type) }) {
-                                Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Manage databases")
+                            if (dbStates[meta.type]?.running == true) {
+                                OutlinedButton(onClick = { onStopDb(meta.type) }) {
+                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Stop")
+                                }
+                            } else {
+                                Button(onClick = { onStartDb(meta.type) }) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Start")
+                                }
                             }
                         }
                     }
