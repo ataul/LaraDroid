@@ -1,5 +1,10 @@
 package com.laradroid.app.ui
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -27,12 +32,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -59,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laradroid.app.database.DbConfig
 import com.laradroid.app.database.QueryResult
@@ -71,9 +79,18 @@ import java.io.File
 @Composable
 fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val session = remember(site.id, rt, db) { DatabaseSession(rt, db, File(site.dir), scope) }
     val state by session.state.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
+    val sqlPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val name = queryDisplayName(context, uri)
+            session.importSql(uri, name) { context.contentResolver.openInputStream(it) }
+        }
+    }
 
     LaunchedEffect(session) { session.connect() }
     DisposableEffect(session) {
@@ -112,6 +129,28 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
+                }
+
+                state.sqlImport?.let { imp ->
+                    val percent = imp.percent
+                    if (percent != null) {
+                        LinearProgressIndicator(
+                            progress = { percent / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    Text(
+                        if (percent != null) {
+                            "Importing ${imp.fileName}… $percent% (${formatBytes(imp.bytes)} / ${formatBytes(imp.totalBytes)})"
+                        } else {
+                            "Preparing ${imp.fileName}…"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
                 }
 
                 val busyLabel = state.busy
@@ -173,7 +212,11 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
                             )
                         }
                         if (tab == 0) {
-                            DbTablesTab(session, state)
+                            DbTablesTab(
+                                session = session,
+                                state = state,
+                                onImportClick = { sqlPicker.launch(arrayOf("*/*")) }
+                            )
                         } else {
                             DbSqlTab(session, state)
                         }
@@ -241,8 +284,11 @@ private fun FatalView(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
+private fun DbTablesTab(session: DatabaseSession, state: DbUiState, onImportClick: () -> Unit) {
     val scroll = rememberScrollState()
+    val actionsEnabled = state.busy == null && state.sqlImport == null
+    var confirmDrop by remember { mutableStateOf(false) }
+    val selected = state.selectedTables
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -254,10 +300,42 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = { session.refreshTables() }, enabled = state.busy == null) {
+            TextButton(onClick = { session.refreshTables() }, enabled = actionsEnabled) {
                 Icon(Icons.Default.Refresh, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
                 Text("Refresh")
+            }
+        }
+        OutlinedButton(
+            onClick = onImportClick,
+            enabled = actionsEnabled,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Import SQL file")
+        }
+        if (selected.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${selected.size} selected",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { session.clearTableSelection() }, enabled = actionsEnabled) {
+                    Text("Clear")
+                }
+                Button(
+                    onClick = { confirmDrop = true },
+                    enabled = actionsEnabled,
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Drop selected (${selected.size})")
+                }
             }
         }
         if (state.tables.isEmpty()) {
@@ -269,18 +347,32 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
             )
         }
         state.tables.forEach { table ->
+            val isSelected = table.name in selected
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                ),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                modifier = Modifier.fillMaxWidth().clickable(enabled = state.busy == null) {
-                    session.openTable(table.name)
+                modifier = Modifier.fillMaxWidth().clickable(enabled = actionsEnabled) {
+                    if (selected.isNotEmpty()) session.toggleTableSelection(table.name)
+                    else session.openTable(table.name)
                 }
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f)) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = {
+                            if (actionsEnabled) session.toggleTableSelection(table.name)
+                        }
+                    )
+                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
                         Text(
                             table.name,
                             style = MaterialTheme.typography.bodyLarge,
@@ -299,6 +391,55 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
         }
         Spacer(Modifier.height(24.dp))
     }
+
+    if (confirmDrop) {
+        val names = selected.toList()
+        AlertDialog(
+            onDismissRequest = { confirmDrop = false },
+            title = { Text("Drop ${names.size} table(s)?") },
+            text = {
+                Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "This permanently deletes the selected tables and all their rows. It cannot be undone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    names.forEach { name ->
+                        Text(name, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDrop = false
+                        session.dropSelectedTables()
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text("Drop") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDrop = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String =
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "database.sql"
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "%.1f KB".format(bytes / 1024.0)
+    else -> "$bytes B"
 }
 
 private fun describeConnection(config: DbConfig): String = when (config.engine) {

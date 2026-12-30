@@ -47,6 +47,103 @@ object Cli {
         errThread.join(5000)
         return CliOutput(outBuf.toString("UTF-8"), errBuf.toString("UTF-8"), process.exitValue())
     }
+
+    /**
+     * Starts the database client and streams [input] to its stdin.
+     * Output is drained on background threads and only the tail is kept, so a large
+     * dump cannot block the process or grow memory without limit.
+     */
+    fun runStreaming(
+        command: List<String>,
+        env: Map<String, String>,
+        cwd: File,
+        input: File,
+        onProgress: (Long, Long) -> Unit
+    ): CliOutput {
+        val pb = ProcessBuilder(command)
+            .directory(cwd)
+            .redirectErrorStream(false)
+        pb.environment().clear()
+        pb.environment().putAll(env)
+        val process = try {
+            pb.start()
+        } catch (e: Exception) {
+            throw DbException("Could not start database client: ${e.message ?: e}")
+        }
+        val outTail = Tail()
+        val errTail = Tail()
+        val outThread = thread(name = "db-stdout") {
+            runCatching { process.inputStream.use { copyToTail(it, outTail) } }
+        }
+        val errThread = thread(name = "db-stderr") {
+            runCatching { process.errorStream.use { copyToTail(it, errTail) } }
+        }
+        val total = input.length()
+        var writeFailed: Exception? = null
+        try {
+            input.inputStream().use { src ->
+                process.outputStream.use { dst ->
+                    val buf = ByteArray(64 * 1024)
+                    var read = 0L
+                    var lastReport = 0L
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        dst.write(buf, 0, n)
+                        read += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= 100) {
+                            lastReport = now
+                            onProgress(read, total)
+                        }
+                    }
+                    dst.flush()
+                    onProgress(read, total)
+                }
+            }
+        } catch (e: Exception) {
+            writeFailed = e
+        }
+        val exit = process.waitFor()
+        outThread.join(5000)
+        errThread.join(5000)
+        val out = CliOutput(outTail.text(), errTail.text(), exit)
+        // A client that stops on an error closes its stdin; report its error, not our broken pipe.
+        if (writeFailed != null && exit == 0) {
+            throw DbException("Could not send the SQL file: ${writeFailed.message ?: writeFailed}")
+        }
+        return out
+    }
+
+    private class Tail(private val limit: Int = 64 * 1024) {
+        private val bytes = java.io.ByteArrayOutputStream()
+
+        @Synchronized
+        fun write(buf: ByteArray, offset: Int, length: Int) {
+            bytes.write(buf, offset, length)
+            if (bytes.size() > limit * 2) {
+                val all = bytes.toByteArray()
+                bytes.reset()
+                bytes.write(all, all.size - limit, limit)
+            }
+        }
+
+        @Synchronized
+        fun text(): String {
+            val all = bytes.toByteArray()
+            val start = if (all.size > limit) all.size - limit else 0
+            return String(all, start, all.size - start, Charsets.UTF_8)
+        }
+    }
+
+    private fun copyToTail(input: java.io.InputStream, tail: Tail) {
+        val buf = ByteArray(8 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            tail.write(buf, 0, n)
+        }
+    }
 }
 
 class MariaDbClient(private val rt: RuntimeManager, private val config: DbConfig) : DbClient {
@@ -129,6 +226,19 @@ class MariaDbClient(private val rt: RuntimeManager, private val config: DbConfig
                 primaryKey = key.equals("PRI", ignoreCase = true),
                 extra = row.getOrNull(5).orEmpty()
             )
+        }
+    }
+
+    @Synchronized
+    override fun importSqlFile(file: File, onProgress: (Long, Long) -> Unit) {
+        if (!binary.isFile) {
+            throw DbException("MariaDB runtime is not installed. Install it on the Runtimes tab.")
+        }
+        val out = Cli.runStreaming(baseArgs(), cliEnv(), rt.home, file, onProgress)
+        if (out.exit != 0) {
+            val message = out.stderr.trim().ifEmpty { out.stdout.trim() }
+                .ifEmpty { "MariaDB import failed (exit ${out.exit})." }
+            throw DbException(message)
         }
     }
 
@@ -216,6 +326,29 @@ class PostgresClient(private val rt: RuntimeManager, private val config: DbConfi
                 defaultValue = row.getOrNull(3),
                 primaryKey = row.getOrNull(4).equals("t", ignoreCase = true)
             )
+        }
+    }
+
+    @Synchronized
+    override fun importSqlFile(file: File, onProgress: (Long, Long) -> Unit) {
+        if (!binary.isFile) {
+            throw DbException("PostgreSQL runtime is not installed. Install it on the Runtimes tab.")
+        }
+        val command = mutableListOf(
+            binary.absolutePath,
+            "-X", "-q", "-w",
+            "-v", "ON_ERROR_STOP=1",
+            "-P", "pager=off",
+            "-h", config.host,
+            "-p", config.port.toString(),
+            "-U", config.username,
+            "-d", config.database
+        )
+        val out = Cli.runStreaming(command, cliEnv(), rt.home, file, onProgress)
+        if (out.exit != 0) {
+            val message = out.stderr.trim().ifEmpty { out.stdout.trim() }
+                .ifEmpty { "PostgreSQL import failed (exit ${out.exit})." }
+            throw DbException(message)
         }
     }
 

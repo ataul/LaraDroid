@@ -98,6 +98,11 @@ object DbQueries {
         is CellValue.Text -> SqlText.literal(cell.value, engine)
     }
 
+    fun dropTable(engine: DbEngine, table: String, isView: Boolean): String {
+        val kind = if (isView) "VIEW" else "TABLE"
+        return "DROP $kind IF EXISTS ${SqlText.quoteIdentifier(table, engine)}"
+    }
+
     private fun tableRef(engine: DbEngine, table: String): String = SqlText.quoteIdentifier(table, engine)
 }
 

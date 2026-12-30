@@ -1,6 +1,7 @@
 package com.laradroid.app.database
 
 import java.io.Closeable
+import java.io.File
 
 data class TableInfo(val name: String, val type: String)
 
@@ -40,6 +41,9 @@ interface DbClient : Closeable {
     fun listTables(): List<TableInfo>
     fun columns(table: String): List<ColumnInfo>
     fun run(sql: String): QueryResult
+
+    /** Streams a SQL file into the database. [onProgress] gets bytes sent/read and the file size. */
+    fun importSqlFile(file: File, onProgress: (Long, Long) -> Unit = { _, _ -> })
 
     /** Runs every statement in [sql], stops at the first error and returns the outcomes. */
     fun executeAll(sql: String): List<StatementOutcome> {

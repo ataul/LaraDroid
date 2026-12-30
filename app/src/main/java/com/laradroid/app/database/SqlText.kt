@@ -137,6 +137,158 @@ object SqlText {
     }
 }
 
+/**
+ * Incremental statement splitter for streaming large SQL files.
+ * Feed text chunks with [feed] and call [finish] at the end. Quotes, comments and
+ * escaping are respected across chunk boundaries.
+ */
+class SqlStatementSplitter {
+    private val sb = StringBuilder()
+    private val out = ArrayList<String>()
+    private var hasCode = false
+    private var quote: Char? = null
+    private var escapeNext = false
+    private var quoteEndPending = false
+    private var inLineComment = false
+    private var inBlockComment = false
+    private var blockStar = false
+    private var pendingDash = false
+    private var pendingSlash = false
+    private var lastWasWhitespace = true
+
+    fun feed(chunk: String): List<String> {
+        out.clear()
+        var i = 0
+        while (i < chunk.length) {
+            val c = chunk[i]
+            if (inLineComment) {
+                sb.append(c)
+                if (c == '\n') {
+                    inLineComment = false
+                    lastWasWhitespace = true
+                }
+                i++
+                continue
+            }
+            if (inBlockComment) {
+                sb.append(c)
+                if (blockStar && c == '/') {
+                    inBlockComment = false
+                    blockStar = false
+                } else {
+                    blockStar = c == '*'
+                }
+                i++
+                continue
+            }
+            val q = quote
+            if (q != null) {
+                if (quoteEndPending) {
+                    quoteEndPending = false
+                    if (c == q) {
+                        sb.append(c)
+                        i++
+                        continue
+                    }
+                    quote = null
+                    // Fall through and handle the current char in normal state.
+                } else {
+                    sb.append(c)
+                    if (escapeNext) {
+                        escapeNext = false
+                    } else if (c == '\\') {
+                        escapeNext = true
+                    } else if (c == q) {
+                        quoteEndPending = true
+                    }
+                    i++
+                    continue
+                }
+            }
+            if (pendingDash) {
+                pendingDash = false
+                if (c == '-') {
+                    sb.append("--")
+                    inLineComment = true
+                    i++
+                    continue
+                }
+                sb.append('-')
+                // Fall through and handle the current char normally.
+            }
+            if (pendingSlash) {
+                pendingSlash = false
+                if (c == '*') {
+                    sb.append("/*")
+                    inBlockComment = true
+                    blockStar = false
+                    i++
+                    continue
+                }
+                sb.append('/')
+            }
+            when {
+                c == '-' -> pendingDash = true
+                c == '/' -> pendingSlash = true
+                c == '#' && lastWasWhitespace -> {
+                    sb.append(c)
+                    inLineComment = true
+                }
+                c == '\'' || c == '"' || c == '`' -> {
+                    quote = c
+                    hasCode = true
+                    sb.append(c)
+                }
+                c == ';' -> {
+                    emit()
+                    lastWasWhitespace = true
+                    i++
+                    continue
+                }
+                else -> {
+                    if (!c.isWhitespace()) hasCode = true
+                    sb.append(c)
+                }
+            }
+            lastWasWhitespace = c.isWhitespace()
+            i++
+        }
+        return out.toList()
+    }
+
+    fun finish(): List<String> {
+        if (pendingDash) {
+            pendingDash = false
+            sb.append('-')
+            lastWasWhitespace = false
+        }
+        if (pendingSlash) {
+            pendingSlash = false
+            sb.append('/')
+            lastWasWhitespace = false
+        }
+        out.clear()
+        emit()
+        return out.toList()
+    }
+
+    private fun emit() {
+        val text = sb.toString().trim()
+        if (hasCode && text.isNotEmpty()) out.add(text)
+        sb.setLength(0)
+        hasCode = false
+        quote = null
+        escapeNext = false
+        quoteEndPending = false
+        inLineComment = false
+        inBlockComment = false
+        blockStar = false
+        pendingDash = false
+        pendingSlash = false
+        lastWasWhitespace = true
+    }
+}
+
 data class ParsedTable(val columns: List<String>, val rows: List<List<String?>>)
 
 object SqlParse {

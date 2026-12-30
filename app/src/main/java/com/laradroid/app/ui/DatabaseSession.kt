@@ -5,6 +5,7 @@ import com.laradroid.app.database.ColumnInfo
 import com.laradroid.app.database.DbClient
 import com.laradroid.app.database.DbConfig
 import com.laradroid.app.database.DbEngine
+import com.laradroid.app.database.DbException
 import com.laradroid.app.database.DbQueries
 import com.laradroid.app.database.DbSchema
 import com.laradroid.app.database.DatabaseClients
@@ -23,9 +24,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.net.Uri
 import java.io.File
+import java.io.InputStream
 
 const val DB_PAGE_SIZE = 100
+
+data class SqlImportState(
+    val fileName: String,
+    val bytes: Long = 0,
+    val totalBytes: Long = 0
+) {
+    val percent: Int?
+        get() = if (totalBytes > 0) ((bytes * 100 / totalBytes).coerceIn(0, 99)).toInt() else null
+}
 
 data class DbUiState(
     val connecting: Boolean = true,
@@ -43,7 +55,9 @@ data class DbUiState(
     val totalRows: Long? = null,
     val sqlText: String = "",
     val sqlResults: List<StatementOutcome> = emptyList(),
-    val sqlRunning: Boolean = false
+    val sqlRunning: Boolean = false,
+    val sqlImport: SqlImportState? = null,
+    val selectedTables: Set<String> = emptySet()
 )
 
 /** Holds the database connection and all actions for one site's database dialog. */
@@ -144,9 +158,71 @@ class DatabaseSession(
         }
     }
 
+    fun toggleTableSelection(name: String) {
+        _state.update { s ->
+            val next = if (name in s.selectedTables) s.selectedTables - name else s.selectedTables + name
+            s.copy(selectedTables = next)
+        }
+    }
+
+    fun clearTableSelection() {
+        _state.update { it.copy(selectedTables = emptySet()) }
+    }
+
+    /** Drops every selected table or view, then reloads the table list. */
+    fun dropSelectedTables() {
+        val c = client ?: return
+        val s = _state.value
+        val engine = s.config?.engine ?: return
+        val targets = s.tables.filter { it.name in s.selectedTables }
+        if (targets.isEmpty()) return
+        scope.launch {
+            _state.update { it.copy(busy = "Dropping tables…", error = null, notice = null) }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val failures = ArrayList<String>()
+                    for (table in targets) {
+                        val sql = DbQueries.dropTable(
+                            engine,
+                            table.name,
+                            table.type.contains("VIEW", ignoreCase = true)
+                        )
+                        try {
+                            c.run(sql)
+                        } catch (e: Exception) {
+                            failures.add("${table.name}: ${friendly(e)}")
+                        }
+                    }
+                    val tables = runCatching { c.listTables() }.getOrNull()
+                    tables to failures
+                }
+                val (tables, failures) = result
+                val droppedCount = targets.size - failures.size
+                _state.update { st ->
+                    st.copy(
+                        tables = tables ?: st.tables.filter { it.name !in st.selectedTables },
+                        selectedTables = emptySet(),
+                        error = if (failures.isEmpty()) null else failures.joinToString("\n"),
+                        notice = if (droppedCount > 0) {
+                            "Dropped $droppedCount table(s)."
+                        } else null
+                    )
+                }
+                if (droppedCount > 0) rt.log.append("database", "Dropped $droppedCount table(s)")
+            } catch (e: Exception) {
+                val message = friendly(e)
+                rt.log.append("database", "Drop tables FAILED: $message")
+                _state.update { it.copy(error = message) }
+            } finally {
+                _state.update { it.copy(busy = null) }
+            }
+        }
+    }
+
     fun openTable(name: String) {
         _state.update {
             it.copy(
+                selectedTables = emptySet(),
                 openTable = name,
                 tableTab = 0,
                 page = 0,
@@ -386,6 +462,56 @@ class DatabaseSession(
         val engine = _state.value.config?.engine ?: return
         val sql = buildSql({ DbQueries.delete(engine, table, columns, row) }, onFinished) ?: return
         mutate(sql, "Row deleted.", onFinished)
+    }
+
+    /**
+     * Copies the selected SQL file to app temp storage and streams it into the database
+     * on a background thread. Large files are sent in chunks, so the UI stays responsive.
+     */
+    fun importSql(uri: Uri, displayName: String, openInput: (Uri) -> InputStream?) {
+        val c = client ?: return
+        if (_state.value.sqlImport != null) return
+        scope.launch {
+            val temp = File(rt.tmp, "import-${System.currentTimeMillis()}.sql")
+            rt.tmp.mkdirs()
+            try {
+                _state.update { it.copy(sqlImport = SqlImportState(displayName), error = null, notice = null) }
+                val tables = withContext(Dispatchers.IO) {
+                    val input = openInput(uri) ?: throw DbException("Could not open the selected file.")
+                    input.use { src ->
+                        temp.outputStream().use { dst -> src.copyTo(dst, 64 * 1024) }
+                    }
+                    val total = temp.length()
+                    if (total == 0L) throw DbException("The selected SQL file is empty.")
+                    _state.update { it.copy(sqlImport = SqlImportState(displayName, 0, total)) }
+                    var lastReport = 0L
+                    c.importSqlFile(temp) { read, size ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= 120 || read >= size) {
+                            lastReport = now
+                            _state.update { s ->
+                                s.copy(sqlImport = SqlImportState(displayName, read, size))
+                            }
+                        }
+                    }
+                    runCatching { c.listTables() }.getOrNull()
+                }
+                rt.log.append("database", "Imported SQL file: $displayName")
+                _state.update { s ->
+                    s.copy(
+                        sqlImport = null,
+                        tables = tables ?: s.tables,
+                        notice = "Imported $displayName."
+                    )
+                }
+            } catch (e: Exception) {
+                val message = friendly(e)
+                rt.log.append("database", "SQL import FAILED: $message")
+                _state.update { it.copy(sqlImport = null, error = message) }
+            } finally {
+                runCatching { temp.delete() }
+            }
+        }
     }
 
     private fun friendly(e: Exception): String {
