@@ -85,6 +85,28 @@ class RuntimeManager(private val context: Context) {
         RuntimeType.POSTGRESQL -> File(prefix, "bin/postgres")
     }
 
+    /** Removes the runtime program files and marker. Database data is kept. */
+    suspend fun uninstall(type: RuntimeType) = withContext(Dispatchers.IO) {
+        val binaries = when (type) {
+            RuntimeType.PHP -> listOf("php")
+            RuntimeType.GO -> listOf("go")
+            RuntimeType.RUST -> listOf("rustc")
+            RuntimeType.NODE -> listOf("node")
+            RuntimeType.MARIADB -> listOf(
+                "mariadbd", "mariadb", "mariadb-admin", "mariadb-dump", "mariadb-install-db"
+            )
+            RuntimeType.POSTGRESQL -> listOf("postgres", "psql", "initdb", "pg_ctl")
+        }
+        for (name in binaries) {
+            val file = File(prefix, "bin/$name")
+            if (file.exists() && !file.delete()) {
+                throw IllegalStateException("Could not remove ${type.label} file: $name")
+            }
+        }
+        File(prefix, ".laradroid-${type.key}").delete()
+        log.append("uninstall:${type.key}", "Uninstalled ${type.label} runtime")
+    }
+
     suspend fun install(type: RuntimeType, onProgress: (String, Int?) -> Unit) =
         withContext(Dispatchers.IO) {
             log.append("install:${type.key}", "Installing ${type.label} runtime on ${arch()}")

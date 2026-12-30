@@ -240,7 +240,8 @@ fun LaraDroidApp(vm: AppViewModel) {
                     onStartDb = vm::startDbService,
                     onStopDb = vm::stopDbService,
                     onManageDb = { runtimeDatabase = it },
-                    onSetDbPassword = vm::setDbRootPassword
+                    onSetDbPassword = vm::setDbRootPassword,
+                    onUninstall = vm::uninstallRuntime
                 )
             } else {
                 LogsScreen(
@@ -729,11 +730,13 @@ private fun RuntimesScreen(
     onStartDb: (RuntimeType) -> Unit,
     onStopDb: (RuntimeType) -> Unit,
     onManageDb: (RuntimeType) -> Unit,
-    onSetDbPassword: (RuntimeType, String) -> Unit
+    onSetDbPassword: (RuntimeType, String) -> Unit,
+    onUninstall: (RuntimeType) -> Unit
 ) {
     val scroll = rememberScrollState()
     var phpMenuOpen by remember { mutableStateOf(false) }
     var passwordType by remember { mutableStateOf<RuntimeType?>(null) }
+    var uninstallType by remember { mutableStateOf<RuntimeType?>(null) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
@@ -811,6 +814,20 @@ private fun RuntimesScreen(
                                         onClick = {
                                             dbMenuOpen = false
                                             onInstall(meta.type)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Uninstall", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            dbMenuOpen = false
+                                            uninstallType = meta.type
                                         }
                                     )
                                 }
@@ -941,6 +958,35 @@ private fun RuntimesScreen(
                 onSetDbPassword(type, password)
             },
             onDismiss = { passwordType = null }
+        )
+    }
+
+    uninstallType?.let { type ->
+        AlertDialog(
+            onDismissRequest = { uninstallType = null },
+            title = { Text("Uninstall ${type.label}?") },
+            text = {
+                Text(
+                    "This stops the server and removes the ${type.label} program files. Your database data stays on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        uninstallType = null
+                        onUninstall(type)
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text("Uninstall") }
+            },
+            dismissButton = {
+                TextButton(onClick = { uninstallType = null }) { Text("Cancel") }
+            }
         )
     }
 }

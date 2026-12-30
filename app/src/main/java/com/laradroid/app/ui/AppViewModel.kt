@@ -447,6 +447,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun uninstallRuntime(type: RuntimeType) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            var failure: String? = null
+            var ok: String? = null
+            try {
+                _busy.value = BusyState("Uninstalling ${type.label}", "Removing ${type.label}…")
+                if (type == RuntimeType.MARIADB || type == RuntimeType.POSTGRESQL) {
+                    runCatching { db.stop(type) }
+                }
+                rt.uninstall(type)
+                ok = "${type.label} runtime uninstalled"
+            } catch (e: Exception) {
+                val details = e.message ?: e.toString()
+                rt.log.append("uninstall:${type.key}", "FAILED: $details")
+                failure = "Could not uninstall the ${type.label} runtime.\n\n$details"
+            } finally {
+                _busy.value = null
+                refreshRuntimes()
+                failure?.let { _error.value = it } ?: ok?.let { _message.value = it }
+            }
+        }
+    }
+
     fun setDbRootPassword(type: RuntimeType, password: String) {
         if (_busy.value != null) return
         viewModelScope.launch {
