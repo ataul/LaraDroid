@@ -707,7 +707,7 @@ private data class RuntimeMeta(
 )
 
 private val RUNTIME_META = listOf(
-    RuntimeMeta(RuntimeType.PHP, "PHP + Composer", "Runs Laravel and other PHP sites. The Laravel installer creates new Laravel projects.", "about 40 MB download"),
+    RuntimeMeta(RuntimeType.PHP, "PHP", "Runs Laravel and other PHP sites. Composer and the Laravel installer are included.", "about 40 MB download"),
     RuntimeMeta(RuntimeType.GO, "Go toolchain", "Builds and runs Go web sites.", "about 130 MB download"),
     RuntimeMeta(RuntimeType.RUST, "Rust toolchain", "Builds and runs Rust web sites. Uses a lot of storage.", "about 230 MB download, over 1 GB extracted"),
     RuntimeMeta(RuntimeType.NODE, "Node.js + npm", "JavaScript runtime and npm package manager.", "about 13 MB download"),
@@ -735,6 +735,7 @@ private fun RuntimesScreen(
 ) {
     val scroll = rememberScrollState()
     var phpMenuOpen by remember { mutableStateOf(false) }
+    var phpActionsOpen by remember { mutableStateOf(false) }
     var passwordType by remember { mutableStateOf<RuntimeType?>(null) }
     var uninstallType by remember { mutableStateOf<RuntimeType?>(null) }
 
@@ -777,6 +778,56 @@ private fun RuntimesScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                            }
+                        }
+                        if (meta.type == RuntimeType.PHP) {
+                            Box {
+                                IconButton(onClick = { phpActionsOpen = true }) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = "PHP actions",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = phpActionsOpen,
+                                    onDismissRequest = { phpActionsOpen = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Versions") },
+                                        leadingIcon = { Icon(Icons.Default.List, contentDescription = null) },
+                                        onClick = {
+                                            phpActionsOpen = false
+                                            onManagePhpVersions()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Extensions") },
+                                        leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                                        onClick = {
+                                            phpActionsOpen = false
+                                            onManagePhpExtensions()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Edit php.ini") },
+                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                        onClick = {
+                                            phpActionsOpen = false
+                                            onEditPhpIni()
+                                        }
+                                    )
+                                    if (info?.installed == true) {
+                                        DropdownMenuItem(
+                                            text = { Text("Reinstall") },
+                                            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                            onClick = {
+                                                phpActionsOpen = false
+                                                onInstall(meta.type)
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                         if (info?.installed == true && isDb) {
@@ -909,22 +960,9 @@ private fun RuntimesScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (!isDb || info?.installed != true) {
+                        if (!isDb && info?.installed != true) {
                             Button(onClick = { onInstall(meta.type) }) {
-                                Text(if (info?.installed == true) "Reinstall" else "Install")
-                            }
-                        }
-                        if (meta.type == RuntimeType.PHP) {
-                            OutlinedButton(onClick = onManagePhpVersions) {
-                                Text("Versions")
-                            }
-                            OutlinedButton(onClick = onManagePhpExtensions) {
-                                Text("Extensions")
-                            }
-                            OutlinedButton(onClick = onEditPhpIni) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Edit php.ini")
+                                Text("Install")
                             }
                         }
                         if (info?.installed == true && isDb) {
