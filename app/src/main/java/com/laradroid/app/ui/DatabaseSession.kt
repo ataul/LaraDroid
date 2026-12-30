@@ -11,6 +11,7 @@ import com.laradroid.app.database.DbSchema
 import com.laradroid.app.database.DatabaseClients
 import com.laradroid.app.database.EnvDatabaseConfig
 import com.laradroid.app.database.QueryResult
+import com.laradroid.app.database.NewColumn
 import com.laradroid.app.database.StatementOutcome
 import com.laradroid.app.database.TableInfo
 import com.laradroid.app.model.RuntimeType
@@ -503,6 +504,35 @@ class DatabaseSession(
         _state.update { it.copy(error = friendly(e)) }
         onFinished?.invoke(false)
         null
+    }
+
+    fun createTable(
+        name: String,
+        columns: List<NewColumn>,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val c = client ?: return
+        val engine = _state.value.config?.engine ?: return
+        val sql = buildSql({ DbSchema.createTable(engine, name, columns) }, onFinished) ?: return
+        scope.launch {
+            _state.update { it.copy(busy = "Creating table…", error = null, notice = null) }
+            try {
+                val tables = withContext(Dispatchers.IO) {
+                    c.run(sql)
+                    c.listTables()
+                }
+                rt.log.append("database", "Created table ${name.trim()}")
+                _state.update { it.copy(tables = tables, notice = "Table ${name.trim()} created.") }
+                onFinished?.invoke(true)
+            } catch (e: Exception) {
+                val message = friendly(e)
+                rt.log.append("database", "Create table FAILED: $message")
+                _state.update { it.copy(error = message) }
+                onFinished?.invoke(false)
+            } finally {
+                _state.update { it.copy(busy = null) }
+            }
+        }
     }
 
     fun addColumn(

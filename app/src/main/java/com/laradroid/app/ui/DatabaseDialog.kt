@@ -289,12 +289,18 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
     val scroll = rememberScrollState()
     val actionsEnabled = state.busy == null && state.sqlImport == null
     var confirmDrop by remember { mutableStateOf(false) }
+    var showNewTable by remember { mutableStateOf(false) }
     val selected = state.selectedTables
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { showNewTable = true }, enabled = actionsEnabled) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("New table")
+            }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { session.refreshTables() }, enabled = actionsEnabled) {
                 Icon(Icons.Default.Refresh, contentDescription = null)
@@ -305,12 +311,7 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
         if (state.tables.isNotEmpty()) {
             val allSelected = selected.size == state.tables.size
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (selected.isEmpty()) "${state.tables.size} table(s)" else "${selected.size} selected",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
+                Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = {
                         if (allSelected) session.clearTableSelection() else session.selectAllTables()
@@ -340,7 +341,7 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
         }
         if (state.tables.isEmpty()) {
             Text(
-                "This database has no tables. Use the SQL tab to create one.",
+                "This database has no tables. Tap New table to create one.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 12.dp)
@@ -372,24 +373,24 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
                             if (actionsEnabled) session.toggleTableSelection(table.name)
                         }
                     )
-                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                        Text(
-                            table.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            if (table.type.contains("VIEW", ignoreCase = true)) "View" else "Table",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        table.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp)
+                    )
                 }
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (showNewTable) {
+        val engine = state.config?.engine
+        if (engine != null) {
+            NewTableDialog(session, engine, onDismiss = { showNewTable = false })
+        }
     }
 
     if (confirmDrop) {

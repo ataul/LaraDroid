@@ -1,5 +1,6 @@
 package com.laradroid.app.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,10 +11,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,11 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.laradroid.app.database.CellValue
 import com.laradroid.app.database.ColumnInfo
 import com.laradroid.app.database.DbEngine
+import com.laradroid.app.database.DbTypes
+import com.laradroid.app.database.NewColumn
 import com.laradroid.app.database.isAutoIncrement
 
 private data class RowField(
@@ -192,17 +205,12 @@ internal fun AddColumnDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = type,
-                    onValueChange = { type = it },
-                    label = { Text("Type") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "Examples: TEXT, INTEGER, VARCHAR(255), DECIMAL(10,2), TIMESTAMP",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                TypeDropdown(
+                    label = "Type",
+                    selected = type,
+                    options = remember(engine) { DbTypes.forEngine(engine) },
+                    onSelect = { type = it },
+                    enabled = !saving
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -239,6 +247,163 @@ internal fun AddColumnDialog(
                 },
                 enabled = !saving && name.isNotBlank() && type.isNotBlank()
             ) { Text(if (saving) "Saving…" else "Add") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun TypeDropdown(
+    label: String,
+    selected: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+    enabled: Boolean = true
+) {
+    var open by remember { mutableStateOf(false) }
+    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(2.dp))
+    Box {
+        OutlinedButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+            Text(selected, modifier = Modifier.weight(1f), maxLines = 1)
+            Icon(Icons.Default.ArrowDropDown, contentDescription = label)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            option,
+                            fontWeight = if (option == selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    onClick = {
+                        open = false
+                        onSelect(option)
+                    }
+                )
+            }
+        }
+    }
+}
+
+private data class ColumnDraft(
+    val name: String = "",
+    val type: String = "",
+    val nullable: Boolean = true,
+    val primaryKey: Boolean = false
+)
+
+@Composable
+internal fun NewTableDialog(
+    session: DatabaseSession,
+    engine: DbEngine,
+    onDismiss: () -> Unit
+) {
+    val types = remember(engine) { DbTypes.forEngine(engine) }
+    val idType = if (engine == DbEngine.MARIADB) "INT" else "INTEGER"
+    var tableName by remember { mutableStateOf("") }
+    val columns = remember(engine) {
+        mutableStateListOf(
+            ColumnDraft(name = "id", type = idType, nullable = false, primaryKey = true)
+        )
+    }
+    var saving by remember { mutableStateOf(false) }
+    val valid = tableName.isNotBlank() && columns.isNotEmpty() &&
+        columns.all { it.name.isNotBlank() && it.type.isNotBlank() }
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("New table") },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = tableName,
+                    onValueChange = { tableName = it },
+                    label = { Text("Table name") },
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                columns.forEachIndexed { index, col ->
+                    val current = col
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = current.name,
+                            onValueChange = { columns[index] = current.copy(name = it) },
+                            label = { Text("Column name") },
+                            singleLine = true,
+                            enabled = !saving,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (columns.size > 1) {
+                            IconButton(onClick = { columns.removeAt(index) }, enabled = !saving) {
+                                Icon(Icons.Default.Close, contentDescription = "Remove column")
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    TypeDropdown(
+                        label = "Type",
+                        selected = current.type,
+                        options = types,
+                        onSelect = { columns[index] = current.copy(type = it) },
+                        enabled = !saving
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = current.primaryKey,
+                            onCheckedChange = { checked ->
+                                columns[index] = current.copy(
+                                    primaryKey = checked,
+                                    nullable = if (checked) false else current.nullable
+                                )
+                            },
+                            enabled = !saving
+                        )
+                        Text("Primary key", style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.width(8.dp))
+                        Checkbox(
+                            checked = current.nullable,
+                            onCheckedChange = { checked -> columns[index] = current.copy(nullable = checked) },
+                            enabled = !saving && !current.primaryKey
+                        )
+                        Text("Allow NULL", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                TextButton(
+                    onClick = { columns.add(ColumnDraft(type = types.first())) },
+                    enabled = !saving
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add column")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    saving = true
+                    val list = columns.map {
+                        NewColumn(
+                            name = it.name.trim(),
+                            type = it.type.trim(),
+                            nullable = if (it.primaryKey) false else it.nullable,
+                            primaryKey = it.primaryKey
+                        )
+                    }
+                    session.createTable(tableName.trim(), list) { ok ->
+                        saving = false
+                        if (ok) onDismiss()
+                    }
+                },
+                enabled = valid && !saving
+            ) { Text(if (saving) "Creating…" else "Create") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }

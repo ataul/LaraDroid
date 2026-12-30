@@ -145,8 +145,76 @@ object DbQueries {
     private fun tableRef(engine: DbEngine, table: String): String = SqlText.quoteIdentifier(table, engine)
 }
 
-/** Builds ALTER TABLE statements for schema editing. */
+/** Column type choices for each database engine. */
+object DbTypes {
+    fun forEngine(engine: DbEngine): List<String> = when (engine) {
+        DbEngine.SQLITE -> listOf("TEXT", "INTEGER", "REAL", "BLOB", "NUMERIC")
+        DbEngine.MARIADB -> listOf(
+            "INT", "BIGINT", "VARCHAR(255)", "TEXT", "DECIMAL(10,2)", "DOUBLE",
+            "BOOLEAN", "DATE", "DATETIME", "TIMESTAMP", "BLOB"
+        )
+        DbEngine.POSTGRESQL -> listOf(
+            "INTEGER", "BIGINT", "VARCHAR(255)", "TEXT", "NUMERIC(10,2)", "DOUBLE PRECISION",
+            "BOOLEAN", "DATE", "TIMESTAMP", "BYTEA"
+        )
+    }
+}
+
+data class NewColumn(
+    val name: String,
+    val type: String,
+    val nullable: Boolean = true,
+    val primaryKey: Boolean = false
+)
+
+/** Builds CREATE TABLE and ALTER TABLE statements for schema editing. */
 object DbSchema {
+    fun createTable(engine: DbEngine, table: String, columns: List<NewColumn>): String {
+        if (table.isBlank()) throw DbException("Table name is required.")
+        if (columns.isEmpty()) throw DbException("Add at least one column.")
+        val names = columns.map { it.name.trim() }
+        if (names.any { it.isEmpty() }) throw DbException("Every column needs a name.")
+        if (names.distinct().size != names.size) throw DbException("Column names must be unique.")
+        columns.forEach {
+            if (it.type.isBlank()) throw DbException("Column type is required for ${it.name}.")
+        }
+        val pk = columns.filter { it.primaryKey }
+        val inlinePk = pk.size == 1
+        val defs = columns.map { col ->
+            val sb = StringBuilder()
+            sb.append(SqlText.quoteIdentifier(col.name.trim(), engine))
+            sb.append(" ").append(col.type.trim())
+            when (engine) {
+                DbEngine.SQLITE -> {
+                    if (!col.nullable) sb.append(" NOT NULL")
+                    if (inlinePk && col.primaryKey) {
+                        sb.append(" PRIMARY KEY")
+                        if (col.type.trim().equals("INTEGER", ignoreCase = true)) sb.append(" AUTOINCREMENT")
+                    }
+                }
+                DbEngine.MARIADB -> {
+                    sb.append(if (col.nullable) " NULL" else " NOT NULL")
+                    if (inlinePk && col.primaryKey) {
+                        sb.append(" PRIMARY KEY")
+                        val intLike = listOf("INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT")
+                        if (col.type.trim().uppercase() in intLike) sb.append(" AUTO_INCREMENT")
+                    }
+                }
+                DbEngine.POSTGRESQL -> {
+                    if (!col.nullable) sb.append(" NOT NULL")
+                    if (inlinePk && col.primaryKey) sb.append(" PRIMARY KEY")
+                }
+            }
+            sb.toString()
+        }.toMutableList()
+        if (pk.size > 1) {
+            val cols = pk.joinToString(", ") { SqlText.quoteIdentifier(it.name.trim(), engine) }
+            defs.add("PRIMARY KEY ($cols)")
+        }
+        return "CREATE TABLE ${SqlText.quoteIdentifier(table.trim(), engine)} (\n  " +
+            defs.joinToString(",\n  ") + "\n)"
+    }
+
     fun addColumn(
         engine: DbEngine,
         table: String,
