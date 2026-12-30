@@ -78,8 +78,23 @@ import java.io.File
 @Composable
 fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val session = remember(site.id, rt, db) { DatabaseSession(rt, db, File(site.dir), scope) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            DatabaseManagerContent(session, "Database · ${site.name}", onDismiss)
+        }
+    }
+}
+
+/** Shared database manager UI for one connection: tables, rows, schema, SQL and import. */
+@Composable
+fun DatabaseManagerContent(
+    session: DatabaseSession,
+    title: String,
+    onDismiss: () -> Unit,
+    onClose: () -> Unit = onDismiss
+) {
+    val context = LocalContext.current
     val state by session.state.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
     val sqlPicker = rememberLauncherForActivityResult(
@@ -96,9 +111,7 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
         onDispose { session.close() }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().padding(12.dp)) {
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
                         when {
@@ -111,13 +124,13 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Database · ${site.name}",
+                            title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onClose) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
                 }
@@ -224,8 +237,6 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
                     }
                 }
             }
-        }
-    }
 
     state.error?.let { text ->
         AlertDialog(
@@ -247,7 +258,7 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
 }
 
 @Composable
-private fun FatalView(message: String, onRetry: () -> Unit) {
+internal fun FatalView(message: String, onRetry: () -> Unit) {
     Column(
         Modifier.fillMaxSize().padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

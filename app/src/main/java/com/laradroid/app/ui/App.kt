@@ -138,6 +138,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     var gitSite by remember { mutableStateOf<Site?>(null) }
     var terminalSite by remember { mutableStateOf<Site?>(null) }
     var databaseSite by remember { mutableStateOf<Site?>(null) }
+    var runtimeDatabase by remember { mutableStateOf<RuntimeType?>(null) }
     val snackbarHost = remember { SnackbarHostState() }
 
     LaunchedEffect(message) {
@@ -238,6 +239,7 @@ fun LaraDroidApp(vm: AppViewModel) {
                     dbStates = dbStates,
                     onStartDb = vm::startDbService,
                     onStopDb = vm::stopDbService,
+                    onManageDb = { runtimeDatabase = it },
                     onSetDbPassword = vm::setDbRootPassword
                 )
             } else {
@@ -306,6 +308,10 @@ fun LaraDroidApp(vm: AppViewModel) {
 
     databaseSite?.let { site ->
         DatabaseDialog(site, vm.runtime, vm.db) { databaseSite = null }
+    }
+
+    runtimeDatabase?.let { type ->
+        RuntimeDatabaseDialog(type, vm.runtime, vm.db) { runtimeDatabase = null }
     }
 
     gitSite?.let { site ->
@@ -722,6 +728,7 @@ private fun RuntimesScreen(
     dbStates: Map<RuntimeType, DbServiceState>,
     onStartDb: (RuntimeType) -> Unit,
     onStopDb: (RuntimeType) -> Unit,
+    onManageDb: (RuntimeType) -> Unit,
     onSetDbPassword: (RuntimeType, String) -> Unit
 ) {
     val scroll = rememberScrollState()
@@ -874,6 +881,11 @@ private fun RuntimesScreen(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Start")
                                 }
+                            }
+                            OutlinedButton(onClick = { onManageDb(meta.type) }) {
+                                Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Manage databases")
                             }
                             OutlinedButton(onClick = { passwordType = meta.type }) {
                                 Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))

@@ -69,8 +69,9 @@ data class DbUiState(
 class DatabaseSession(
     private val rt: RuntimeManager,
     private val db: DbServices,
-    private val siteDir: File,
-    private val scope: CoroutineScope
+    private val siteDir: File? = null,
+    private val scope: CoroutineScope,
+    private val fixedConfig: DbConfig? = null
 ) {
     private val _state = MutableStateFlow(DbUiState())
     val state: StateFlow<DbUiState> = _state.asStateFlow()
@@ -84,7 +85,9 @@ class DatabaseSession(
         scope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) {
-                    val config = EnvDatabaseConfig.fromSite(siteDir)
+                    val config = fixedConfig ?: EnvDatabaseConfig.fromSite(
+                        siteDir ?: throw DbException("No site folder for this database.")
+                    )
                     ensureServerRunning(config)
                     _state.update { it.copy(busy = null) }
                     val opened = DatabaseClients.open(rt, config)

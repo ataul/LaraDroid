@@ -281,6 +281,162 @@ object DbSchema {
     }
 }
 
+/** SQL for server-level database and user management. */
+object DbAdminSql {
+    private val MARIA_SYSTEM = setOf("information_schema", "performance_schema", "mysql", "sys")
+    private val PG_HIDDEN = setOf("postgres", "template0", "template1")
+
+    fun listDatabases(engine: DbEngine): String = when (engine) {
+        DbEngine.MARIADB ->
+            "SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME"
+        DbEngine.POSTGRESQL ->
+            "SELECT datname AS name FROM pg_database WHERE datistemplate = false " +
+                "AND datallowconn = true ORDER BY datname"
+        DbEngine.SQLITE -> throw DbException("SQLite has no server databases.")
+    }
+
+    fun isSystemDatabase(engine: DbEngine, name: String): Boolean = when (engine) {
+        DbEngine.MARIADB -> name.lowercase() in MARIA_SYSTEM
+        DbEngine.POSTGRESQL -> name.lowercase() in PG_HIDDEN
+        DbEngine.SQLITE -> false
+    }
+
+    fun listUsers(engine: DbEngine): String = when (engine) {
+        DbEngine.MARIADB ->
+            "SELECT User AS name, Host AS host FROM mysql.user " +
+                "WHERE User NOT IN ('root','mariadb.sys','mysql','PUBLIC') ORDER BY User, Host"
+        DbEngine.POSTGRESQL ->
+            "SELECT rolname AS name FROM pg_roles WHERE rolcanlogin = true " +
+                "AND rolname NOT LIKE 'pg_%' AND rolname <> 'postgres' ORDER BY rolname"
+        DbEngine.SQLITE -> throw DbException("SQLite has no server users.")
+    }
+
+    fun validateName(engine: DbEngine, name: String): String {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) throw DbException("Enter a name.")
+        if (trimmed.length > 63) throw DbException("The name is too long. Use 63 characters or less.")
+        if (!trimmed.matches(Regex("[A-Za-z_][A-Za-z0-9_$-]*"))) {
+            throw DbException("Use letters, digits, underscore or dash. Start with a letter or underscore.")
+        }
+        return trimmed
+    }
+
+    fun validateHost(engine: DbEngine, host: String): String {
+        if (engine != DbEngine.MARIADB) return ""
+        val value = host.trim().ifEmpty { "%" }
+        if (!value.matches(Regex("[A-Za-z0-9_.%:-]+"))) {
+            throw DbException("Use letters, digits, dots, dashes, underscore, % or : in the host.")
+        }
+        return value
+    }
+
+    private fun account(engine: DbEngine, name: String, host: String): String =
+        SqlText.literal(name, engine) + "@" + SqlText.literal(host.ifEmpty { "%" }, engine)
+
+    private fun quote(engine: DbEngine, name: String): String = SqlText.quoteIdentifier(name, engine)
+
+    fun createDatabase(engine: DbEngine, name: String): String = when (engine) {
+        DbEngine.MARIADB -> "CREATE DATABASE ${quote(engine, name)}"
+        DbEngine.POSTGRESQL -> "CREATE DATABASE ${quote(engine, name)}"
+        DbEngine.SQLITE -> throw DbException("SQLite has no server databases.")
+    }
+
+    fun dropDatabase(engine: DbEngine, name: String): String = when (engine) {
+        DbEngine.MARIADB -> "DROP DATABASE ${quote(engine, name)}"
+        DbEngine.POSTGRESQL -> "DROP DATABASE ${quote(engine, name)}"
+        DbEngine.SQLITE -> throw DbException("SQLite has no server databases.")
+    }
+
+    /** PostgreSQL can rename a database directly. MariaDB needs the multi-step helper in the session. */
+    fun renameDatabase(engine: DbEngine, oldName: String, newName: String): String? = when (engine) {
+        DbEngine.POSTGRESQL ->
+            "ALTER DATABASE ${quote(engine, oldName)} RENAME TO ${quote(engine, newName)}"
+        DbEngine.MARIADB -> null
+        DbEngine.SQLITE -> throw DbException("SQLite has no server databases.")
+    }
+
+    fun createUser(
+        engine: DbEngine,
+        name: String,
+        host: String,
+        password: String,
+        grantDatabase: String?
+    ): List<String> {
+        if (password.isEmpty()) throw DbException("Enter a password.")
+        val statements = ArrayList<String>()
+        when (engine) {
+            DbEngine.MARIADB -> {
+                val user = account(engine, name, host)
+                statements.add("CREATE USER $user IDENTIFIED BY ${SqlText.literal(password, engine)}")
+                if (grantDatabase != null) {
+                    statements.add("GRANT ALL PRIVILEGES ON ${quote(engine, grantDatabase)}.* TO $user")
+                }
+                statements.add("FLUSH PRIVILEGES")
+            }
+            DbEngine.POSTGRESQL -> {
+                val role = quote(engine, name)
+                statements.add("CREATE ROLE $role LOGIN PASSWORD ${SqlText.literal(password, engine)}")
+                if (grantDatabase != null) {
+                    statements.add("GRANT ALL PRIVILEGES ON DATABASE ${quote(engine, grantDatabase)} TO $role")
+                }
+            }
+            DbEngine.SQLITE -> throw DbException("SQLite has no server users.")
+        }
+        return statements
+    }
+
+    fun setPassword(
+        engine: DbEngine,
+        name: String,
+        host: String,
+        password: String,
+        grantDatabase: String?
+    ): List<String> {
+        if (password.isEmpty()) throw DbException("Enter a password.")
+        val statements = ArrayList<String>()
+        when (engine) {
+            DbEngine.MARIADB -> {
+                val user = account(engine, name, host)
+                statements.add("ALTER USER $user IDENTIFIED BY ${SqlText.literal(password, engine)}")
+                if (grantDatabase != null) {
+                    statements.add("GRANT ALL PRIVILEGES ON ${quote(engine, grantDatabase)}.* TO $user")
+                }
+                statements.add("FLUSH PRIVILEGES")
+            }
+            DbEngine.POSTGRESQL -> {
+                val role = quote(engine, name)
+                statements.add("ALTER ROLE $role WITH PASSWORD ${SqlText.literal(password, engine)}")
+                if (grantDatabase != null) {
+                    statements.add("GRANT ALL PRIVILEGES ON DATABASE ${quote(engine, grantDatabase)} TO $role")
+                }
+            }
+            DbEngine.SQLITE -> throw DbException("SQLite has no server users.")
+        }
+        return statements
+    }
+
+    /** Extra grants run inside the target database so PostgreSQL users can work in schema public. */
+    fun grantSchema(engine: DbEngine, database: String, name: String, host: String): List<String> =
+        if (engine == DbEngine.POSTGRESQL) {
+            val role = quote(engine, name)
+            listOf(
+                "GRANT ALL ON SCHEMA public TO $role",
+                "GRANT ALL ON ALL TABLES IN SCHEMA public TO $role",
+                "GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $role"
+            )
+        } else emptyList()
+
+    fun dropUser(engine: DbEngine, name: String, host: String): String = when (engine) {
+        DbEngine.MARIADB -> "DROP USER ${account(engine, name, host)}"
+        DbEngine.POSTGRESQL -> "DROP ROLE ${quote(engine, name)}"
+        DbEngine.SQLITE -> throw DbException("SQLite has no server users.")
+    }
+
+    fun quoteForRename(engine: DbEngine, name: String): String = quote(engine, name)
+
+    fun literalForRename(engine: DbEngine, value: String): String = SqlText.literal(value, engine)
+}
+
 fun isAutoIncrement(engine: DbEngine, column: ColumnInfo, all: List<ColumnInfo>): Boolean = when (engine) {
     DbEngine.MARIADB -> column.extra.contains("auto_increment", ignoreCase = true)
     DbEngine.POSTGRESQL -> column.defaultValue?.startsWith("nextval(") == true

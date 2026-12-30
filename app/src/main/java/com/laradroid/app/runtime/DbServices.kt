@@ -1,6 +1,8 @@
 package com.laradroid.app.runtime
 
 import android.os.Process as AndroidProcess
+import com.laradroid.app.database.DbConfig
+import com.laradroid.app.database.DbEngine
 import com.laradroid.app.model.RuntimeType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +50,27 @@ class DbServices(private val rt: RuntimeManager) {
 
     private fun savedPassword(type: RuntimeType): String =
         passwordFile(type).takeIf { it.isFile }?.readText().orEmpty()
+
+    /** Admin connection for managing databases and users. A blank name opens the server's own database. */
+    fun adminConfig(type: RuntimeType, database: String = ""): DbConfig = when (type) {
+        RuntimeType.MARIADB -> DbConfig(
+            engine = DbEngine.MARIADB,
+            host = "127.0.0.1",
+            port = 3306,
+            database = database.ifBlank { "mysql" },
+            username = "root",
+            password = savedPassword(type)
+        )
+        RuntimeType.POSTGRESQL -> DbConfig(
+            engine = DbEngine.POSTGRESQL,
+            host = "127.0.0.1",
+            port = 5432,
+            database = database.ifBlank { "postgres" },
+            username = "postgres",
+            password = savedPassword(type)
+        )
+        else -> throw IllegalArgumentException("${type.label} is not a database service.")
+    }
 
     private fun setState(type: RuntimeType, state: DbServiceState) {
         _states.value = _states.value + (type to state)
