@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.laradroid.app.git.GitManager
+import com.laradroid.app.model.LaravelOptions
 import com.laradroid.app.model.PhpExtensionInfo
 import com.laradroid.app.model.PhpVersionInfo
 import com.laradroid.app.model.RuntimeInfo
@@ -263,7 +264,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun createSite(name: String, type: SiteType, cloneUrl: String = "", cloneToken: String = "") {
+    fun createSite(
+        name: String,
+        type: SiteType,
+        cloneUrl: String = "",
+        cloneToken: String = "",
+        laravelOptions: LaravelOptions = LaravelOptions()
+    ) {
         if (_busy.value != null) return
         val slug = name.trim().lowercase()
         if (!slug.matches(Regex("[a-z][a-z0-9-]{1,30}"))) {
@@ -319,7 +326,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     _busy.value = BusyState("Creating ${type.label} site", "Preparing project…")
-                    ProjectCreator(getApplication(), rt).create(newSite) { line ->
+                    ProjectCreator(getApplication(), rt).create(newSite, laravelOptions) { line ->
                         _busy.value = BusyState("Creating ${type.label} site", line.takeLast(180))
                     }
                 }

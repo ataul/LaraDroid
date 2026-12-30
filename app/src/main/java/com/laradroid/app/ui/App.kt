@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -51,6 +52,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -101,6 +103,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laradroid.app.R
 import com.laradroid.app.file.FileTree
+import com.laradroid.app.model.LaravelOptions
 import com.laradroid.app.model.PhpExtensionInfo
 import com.laradroid.app.model.PhpVersionInfo
 import com.laradroid.app.model.PhpVersionSource
@@ -253,9 +256,9 @@ fun LaraDroidApp(vm: AppViewModel) {
             runtimes = runtimes,
             initialToken = vm.gitToken,
             onDismiss = { showNewSite = false },
-            onCreate = { name, type, url, token ->
+            onCreate = { name, type, url, token, options ->
                 showNewSite = false
-                vm.createSite(name, type, url, token)
+                vm.createSite(name, type, url, token, options)
             }
         )
     }
@@ -955,17 +958,43 @@ private fun NewSiteDialog(
     runtimes: Map<RuntimeType, RuntimeInfo>,
     initialToken: String,
     onDismiss: () -> Unit,
-    onCreate: (String, SiteType, String, String) -> Unit
+    onCreate: (String, SiteType, String, String, LaravelOptions) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(SiteType.LARAVEL_PHP) }
     var clone by remember { mutableStateOf(false) }
     var repoUrl by remember { mutableStateOf("https://github.com/") }
     var token by remember { mutableStateOf(initialToken) }
+    var advancedOpen by remember { mutableStateOf(false) }
+    var starterKit by remember { mutableStateOf("none") }
+    var usingPackage by remember { mutableStateOf("") }
+    var database by remember { mutableStateOf("sqlite") }
+    var testing by remember { mutableStateOf("pest") }
+    var initGit by remember { mutableStateOf(false) }
+    var noAuth by remember { mutableStateOf(false) }
+    var teams by remember { mutableStateOf(false) }
+    var workos by remember { mutableStateOf(false) }
+    var livewireClass by remember { mutableStateOf(false) }
+    var boost by remember { mutableStateOf(false) }
+    var installNode by remember { mutableStateOf(false) }
+    val options = LaravelOptions(
+        starterKit = starterKit,
+        using = usingPackage,
+        database = database,
+        testing = testing,
+        git = initGit,
+        noAuthentication = noAuth,
+        teams = teams,
+        workos = workos,
+        livewireClassComponents = livewireClass,
+        boost = boost,
+        installNode = installNode
+    )
     val runtimeInfo = runtimes[type.runtime]
     val nameValid = name.trim().lowercase().matches(Regex("[a-z][a-z0-9-]{1,30}"))
     val repoFilled = repoUrl.trim().length > "https://github.com/".length
-    val canCreate = nameValid && (!clone || repoFilled)
+    val usingValid = starterKit != "custom" || usingPackage.trim().isNotEmpty()
+    val canCreate = nameValid && (!clone || repoFilled) && (clone || type != SiteType.LARAVEL_PHP || usingValid)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -992,7 +1021,7 @@ private fun NewSiteDialog(
                     Text("New project", style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.width(12.dp))
                     RadioButton(selected = clone, onClick = { clone = true })
-                    Text("Clone from GitHub", style = MaterialTheme.typography.bodyMedium)
+                    Text("GitHub", style = MaterialTheme.typography.bodyMedium)
                 }
                 if (clone) {
                     OutlinedTextField(
@@ -1014,13 +1043,13 @@ private fun NewSiteDialog(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Git installs on first use. The site name is the folder name. Enter the template type below so the app knows how to run the site.",
+                        "Git installs on first use. The site name is the folder name. Enter the language below so the app knows how to run the site.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("Template", style = MaterialTheme.typography.labelLarge)
+                Text("Language", style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(4.dp))
                 SiteType.entries.forEach { option ->
                     Row(
@@ -1029,18 +1058,78 @@ private fun NewSiteDialog(
                     ) {
                         RadioButton(selected = type == option, onClick = { type = option })
                         Spacer(Modifier.width(4.dp))
-                        Column {
-                            Text(option.label, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                when (option) {
-                                    SiteType.LARAVEL_PHP -> "Full Laravel project via laravel new"
-                                    SiteType.GO -> "Full Laravel Go project via laravel new --go"
-                                    SiteType.RUST -> "Full Laravel Rust project via laravel new --rust"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Text(option.label, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (type == SiteType.LARAVEL_PHP && !clone) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { advancedOpen = !advancedOpen }) {
+                        Text("Advanced")
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            if (advancedOpen) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                            contentDescription = if (advancedOpen) "Collapse" else "Expand"
+                        )
+                    }
+                    if (advancedOpen) {
+                        val starterKits = listOf(
+                            "none" to "None (Blade)",
+                            "react" to "React",
+                            "vue" to "Vue",
+                            "svelte" to "Svelte",
+                            "livewire" to "Livewire",
+                            "custom" to "Custom package (--using)"
+                        )
+                        val databases = listOf(
+                            "sqlite" to "SQLite",
+                            "mysql" to "MySQL",
+                            "mariadb" to "MariaDB",
+                            "pgsql" to "PostgreSQL",
+                            "sqlsrv" to "SQL Server"
+                        )
+                        val testings = listOf(
+                            "pest" to "Pest",
+                            "phpunit" to "PHPUnit"
+                        )
+                        OptionDropdown(
+                            label = "Starter kit",
+                            selected = starterKits.firstOrNull { it.first == starterKit }?.second ?: "None (Blade)",
+                            options = starterKits,
+                            onSelect = { starterKit = it }
+                        )
+                        if (starterKit == "custom") {
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = usingPackage,
+                                onValueChange = { usingPackage = it },
+                                label = { Text("Starter kit package") },
+                                placeholder = { Text("vendor/package") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
+                        Spacer(Modifier.height(6.dp))
+                        OptionDropdown(
+                            label = "Database",
+                            selected = databases.firstOrNull { it.first == database }?.second ?: "SQLite",
+                            options = databases,
+                            onSelect = { database = it }
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OptionDropdown(
+                            label = "Testing framework",
+                            selected = testings.firstOrNull { it.first == testing }?.second ?: "Pest",
+                            options = testings,
+                            onSelect = { testing = it }
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OptionCheckbox("Initialize Git repository", initGit) { initGit = it }
+                        OptionCheckbox("No authentication", noAuth) { noAuth = it }
+                        OptionCheckbox("Install Livewire class components", livewireClass) { livewireClass = it }
+                        OptionCheckbox("Teams support", teams) { teams = it }
+                        OptionCheckbox("WorkOS authentication", workos) { workos = it }
+                        OptionCheckbox("Install Laravel Boost", boost) { boost = it }
+                        OptionCheckbox("Install Node dependencies", installNode) { installNode = it }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -1064,7 +1153,8 @@ private fun NewSiteDialog(
                         name.trim().lowercase(),
                         type,
                         if (clone) repoUrl.trim() else "",
-                        if (clone) token.trim() else ""
+                        if (clone) token.trim() else "",
+                        if (clone) LaravelOptions() else options
                     )
                 },
                 enabled = canCreate
@@ -1074,6 +1164,47 @@ private fun NewSiteDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun OptionDropdown(
+    label: String,
+    selected: String,
+    options: List<Pair<String, String>>,
+    onSelect: (String) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(2.dp))
+    Box {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(selected, modifier = Modifier.weight(1f), maxLines = 1)
+            Icon(Icons.Default.ArrowDropDown, contentDescription = label)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (key, text) ->
+                DropdownMenuItem(
+                    text = { Text(text, fontWeight = if (key == options.firstOrNull { it.second == selected }?.first) FontWeight.SemiBold else FontWeight.Normal) },
+                    onClick = {
+                        open = false
+                        onSelect(key)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionCheckbox(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 2.dp)
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onChange)
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 @Composable

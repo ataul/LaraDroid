@@ -14,14 +14,28 @@ enum class RuntimeType(val key: String, val label: String) {
 }
 
 enum class SiteType(val key: String, val label: String, val runtime: RuntimeType) {
-    LARAVEL_PHP("php", "Laravel (PHP)", RuntimeType.PHP),
-    GO("go", "Go web app", RuntimeType.GO),
-    RUST("rust", "Rust web app", RuntimeType.RUST);
+    LARAVEL_PHP("php", "PHP", RuntimeType.PHP),
+    GO("go", "Go", RuntimeType.GO),
+    RUST("rust", "Rust", RuntimeType.RUST);
 
     companion object {
         fun fromKey(key: String): SiteType = entries.firstOrNull { it.key == key } ?: LARAVEL_PHP
     }
 }
+
+data class LaravelOptions(
+    val starterKit: String = "none",
+    val using: String = "",
+    val database: String = "sqlite",
+    val testing: String = "pest",
+    val git: Boolean = false,
+    val noAuthentication: Boolean = false,
+    val teams: Boolean = false,
+    val workos: Boolean = false,
+    val livewireClassComponents: Boolean = false,
+    val boost: Boolean = false,
+    val installNode: Boolean = false
+)
 
 data class RuntimeInfo(
     val type: RuntimeType,
