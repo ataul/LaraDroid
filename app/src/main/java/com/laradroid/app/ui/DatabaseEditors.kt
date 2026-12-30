@@ -112,7 +112,7 @@ internal fun RowEditorDialog(
                     OutlinedTextField(
                         value = field.text,
                         onValueChange = { fields[index] = field.copy(text = it) },
-                        label = { Text(col.name + " · " + col.type.ifBlank { "?" }) },
+                        label = { Text(col.name) },
                         enabled = !readOnly && !field.isNull && !saving,
                         singleLine = false,
                         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),

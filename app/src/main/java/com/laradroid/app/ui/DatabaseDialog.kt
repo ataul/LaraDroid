@@ -214,11 +214,14 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
                         if (tab == 0) {
                             DbTablesTab(
                                 session = session,
+                                state = state
+                            )
+                        } else {
+                            DbSqlTab(
+                                session = session,
                                 state = state,
                                 onImportClick = { sqlPicker.launch(arrayOf("*/*")) }
                             )
-                        } else {
-                            DbSqlTab(session, state)
                         }
                     }
                 }
@@ -284,7 +287,7 @@ private fun FatalView(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun DbTablesTab(session: DatabaseSession, state: DbUiState, onImportClick: () -> Unit) {
+private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
     val scroll = rememberScrollState()
     val actionsEnabled = state.busy == null && state.sqlImport == null
     var confirmDrop by remember { mutableStateOf(false) }
@@ -305,15 +308,6 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState, onImportClic
                 Spacer(Modifier.width(4.dp))
                 Text("Refresh")
             }
-        }
-        OutlinedButton(
-            onClick = onImportClick,
-            enabled = actionsEnabled,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("Import SQL file")
         }
         if (state.tables.isNotEmpty()) {
             val allSelected = selected.size == state.tables.size
@@ -461,7 +455,7 @@ private fun describeConnection(config: DbConfig): String = when (config.engine) 
 }
 
 @Composable
-private fun DbSqlTab(session: DatabaseSession, state: DbUiState) {
+private fun DbSqlTab(session: DatabaseSession, state: DbUiState, onImportClick: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -495,6 +489,16 @@ private fun DbSqlTab(session: DatabaseSession, state: DbUiState) {
             TextButton(onClick = { session.clearSql() }, enabled = !state.sqlRunning) { Text("Clear") }
             Spacer(Modifier.weight(1f))
             Text("Custom SQL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(4.dp))
+        OutlinedButton(
+            onClick = onImportClick,
+            enabled = state.busy == null && state.sqlImport == null && !state.sqlRunning,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Import")
         }
         if (state.sqlRunning) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
