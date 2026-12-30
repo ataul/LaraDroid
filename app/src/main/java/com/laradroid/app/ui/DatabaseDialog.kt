@@ -68,7 +68,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.laradroid.app.database.DbConfig
 import com.laradroid.app.database.QueryResult
 import com.laradroid.app.model.Site
 import com.laradroid.app.runtime.DbServices
@@ -104,7 +103,7 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
                     IconButton(onClick = {
                         when {
                             state.openTable != null -> session.closeTable()
-                            tab == 1 -> tab = 0
+                            tab != 0 -> tab = 0
                             else -> onDismiss()
                         }
                     }) {
@@ -116,14 +115,6 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
-                        )
-                        Text(
-                            state.config?.let { "${it.engine.label} · ${it.target}" }
-                                ?: File(site.dir, ".env").absolutePath,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     IconButton(onClick = onDismiss) {
@@ -210,15 +201,22 @@ fun DatabaseDialog(site: Site, rt: RuntimeManager, db: DbServices, onDismiss: ()
                                 onClick = { tab = 1 },
                                 text = { Text("SQL") }
                             )
+                            Tab(
+                                selected = tab == 2,
+                                onClick = { tab = 2 },
+                                text = { Text("Import") }
+                            )
                         }
-                        if (tab == 0) {
-                            DbTablesTab(
+                        when (tab) {
+                            0 -> DbTablesTab(
                                 session = session,
                                 state = state
                             )
-                        } else {
-                            DbSqlTab(
+                            1 -> DbSqlTab(
                                 session = session,
+                                state = state
+                            )
+                            else -> DbImportTab(
                                 state = state,
                                 onImportClick = { sqlPicker.launch(arrayOf("*/*")) }
                             )
@@ -297,12 +295,7 @@ private fun DbTablesTab(session: DatabaseSession, state: DbUiState) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                state.config?.let { describeConnection(it) } ?: "",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
+            Spacer(Modifier.weight(1f))
             TextButton(onClick = { session.refreshTables() }, enabled = actionsEnabled) {
                 Icon(Icons.Default.Refresh, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
@@ -449,13 +442,24 @@ private fun formatBytes(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
-private fun describeConnection(config: DbConfig): String = when (config.engine) {
-    com.laradroid.app.database.DbEngine.SQLITE -> "SQLite file: ${config.database}"
-    else -> "${config.engine.label} at ${config.host}:${config.port}, database ${config.database}, user ${config.username}"
+@Composable
+private fun DbImportTab(state: DbUiState, onImportClick: () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onImportClick,
+            enabled = state.busy == null && state.sqlImport == null && !state.sqlRunning,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Import")
+        }
+    }
 }
 
 @Composable
-private fun DbSqlTab(session: DatabaseSession, state: DbUiState, onImportClick: () -> Unit) {
+private fun DbSqlTab(session: DatabaseSession, state: DbUiState) {
     Column(Modifier.fillMaxSize()) {
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -489,16 +493,6 @@ private fun DbSqlTab(session: DatabaseSession, state: DbUiState, onImportClick: 
             TextButton(onClick = { session.clearSql() }, enabled = !state.sqlRunning) { Text("Clear") }
             Spacer(Modifier.weight(1f))
             Text("Custom SQL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.height(4.dp))
-        OutlinedButton(
-            onClick = onImportClick,
-            enabled = state.busy == null && state.sqlImport == null && !state.sqlRunning,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("Import")
         }
         if (state.sqlRunning) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
