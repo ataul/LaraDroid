@@ -81,6 +81,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun isGitSite(site: Site): Boolean = git.isGitRepo(site)
 
+    suspend fun githubRepos(token: String): List<com.laradroid.app.git.GitHubRepo> = git.listRepos(token)
+
     suspend fun gitCommits(site: Site): List<com.laradroid.app.git.GitCommit> = git.recentCommits(site)
 
     suspend fun gitCommitFiles(site: Site, hash: String): List<String> = git.changedFiles(site, hash)

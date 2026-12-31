@@ -83,6 +83,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,6 +105,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laradroid.app.R
 import com.laradroid.app.file.FileTree
+import com.laradroid.app.git.GitHubRepo
+import kotlinx.coroutines.launch
 import com.laradroid.app.model.LaravelOptions
 import com.laradroid.app.model.PhpExtensionInfo
 import com.laradroid.app.model.PhpVersionInfo
@@ -261,6 +264,8 @@ fun LaraDroidApp(vm: AppViewModel) {
         NewSiteDialog(
             runtimes = runtimes,
             initialToken = vm.gitToken,
+            existingNames = sites.map { it.name }.toSet(),
+            loadRepos = vm::githubRepos,
             onDismiss = { showNewSite = false },
             onCreate = { name, type, url, token, options ->
                 showNewSite = false
@@ -1110,6 +1115,8 @@ private fun RootPasswordDialog(
 private fun NewSiteDialog(
     runtimes: Map<RuntimeType, RuntimeInfo>,
     initialToken: String,
+    existingNames: Set<String>,
+    loadRepos: suspend (String) -> List<GitHubRepo>,
     onDismiss: () -> Unit,
     onCreate: (String, SiteType, String, String, LaravelOptions) -> Unit
 ) {
@@ -1118,6 +1125,18 @@ private fun NewSiteDialog(
     var clone by remember { mutableStateOf(false) }
     var repoUrl by remember { mutableStateOf("https://github.com/") }
     var token by remember { mutableStateOf(initialToken) }
+    var repos by remember { mutableStateOf<List<GitHubRepo>>(emptyList()) }
+    var reposLoaded by remember { mutableStateOf(false) }
+    var reposLoading by remember { mutableStateOf(false) }
+    var reposError by remember { mutableStateOf<String?>(null) }
+    var repoMenuOpen by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(token) {
+        repos = emptyList()
+        reposLoaded = false
+        reposError = null
+        repoMenuOpen = false
+    }
     var advancedOpen by remember { mutableStateOf(false) }
     var starterKit by remember { mutableStateOf("none") }
     var usingPackage by remember { mutableStateOf("") }
@@ -1144,7 +1163,9 @@ private fun NewSiteDialog(
         installNode = installNode
     )
     val runtimeInfo = runtimes[type.runtime]
-    val nameValid = name.trim().lowercase().matches(Regex("[a-z][a-z0-9-]{1,30}"))
+    val slugName = name.trim().lowercase()
+    val nameTaken = slugName.isNotEmpty() && slugName in existingNames
+    val nameValid = slugName.matches(Regex("[a-z][a-z0-9-]{1,30}")) && !nameTaken
     val repoFilled = repoUrl.trim().length > "https://github.com/".length
     val usingValid = starterKit != "custom" || usingPackage.trim().isNotEmpty()
     val canCreate = nameValid && (!clone || repoFilled) && (clone || type != SiteType.LARAVEL_PHP || usingValid)
@@ -1160,6 +1181,12 @@ private fun NewSiteDialog(
                     label = { Text("Site name") },
                     placeholder = { Text("my-app") },
                     singleLine = true,
+                    isError = nameTaken,
+                    supportingText = if (nameTaken) {
+                        { Text("A site named '$slugName' already exists") }
+                    } else {
+                        null
+                    },
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
                         imeAction = ImeAction.Done
@@ -1194,6 +1221,83 @@ private fun NewSiteDialog(
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (token.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Box {
+                            OutlinedButton(
+                                onClick = {
+                                    if (reposLoaded) {
+                                        repoMenuOpen = true
+                                    } else if (!reposLoading) {
+                                        reposLoading = true
+                                        reposError = null
+                                        scope.launch {
+                                            try {
+                                                repos = loadRepos(token)
+                                                reposLoaded = true
+                                                repoMenuOpen = true
+                                            } catch (e: Exception) {
+                                                reposError = e.message ?: e.toString()
+                                            } finally {
+                                                reposLoading = false
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !reposLoading,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (reposLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Loading repositories…")
+                                } else {
+                                    Text(
+                                        if (reposLoaded) "Choose from your repositories (${repos.size})"
+                                        else "Load repositories from GitHub"
+                                    )
+                                }
+                            }
+                            DropdownMenu(expanded = repoMenuOpen, onDismissRequest = { repoMenuOpen = false }) {
+                                if (repos.isEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("No repositories found") },
+                                        enabled = false,
+                                        onClick = {}
+                                    )
+                                }
+                                repos.forEach { repo ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(repo.fullName, maxLines = 1)
+                                                Text(
+                                                    if (repo.isPrivate) "Private" else "Public",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            repoMenuOpen = false
+                                            repoUrl = repo.cloneUrl
+                                            if (name.isBlank()) {
+                                                name = uniqueSiteName(repo.name, existingNames)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        reposError?.let { err ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "Git installs on first use. The site name is the folder name. Enter the language below so the app knows how to run the site.",
@@ -1303,7 +1407,7 @@ private fun NewSiteDialog(
             Button(
                 onClick = {
                     onCreate(
-                        name.trim().lowercase(),
+                        slugName,
                         type,
                         if (clone) repoUrl.trim() else "",
                         if (clone) token.trim() else "",
@@ -1317,6 +1421,22 @@ private fun NewSiteDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+private fun uniqueSiteName(repoName: String, existing: Set<String>): String {
+    val cleaned = repoName.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-')
+    var base = cleaned
+    if (base.isEmpty() || base.first() !in 'a'..'z') base = "site-$base"
+    base = base.take(31).trimEnd('-')
+    if (!base.matches(Regex("[a-z][a-z0-9-]{1,30}"))) base = "site"
+    if (base !in existing) return base
+    var n = 2
+    while (true) {
+        val suffix = "-$n"
+        val candidate = base.take(31 - suffix.length).trimEnd('-') + suffix
+        if (candidate !in existing) return candidate
+        n++
+    }
 }
 
 @Composable

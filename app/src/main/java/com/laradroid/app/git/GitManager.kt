@@ -5,7 +5,17 @@ import com.laradroid.app.model.Site
 import com.laradroid.app.runtime.RuntimeManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class GitHubRepo(
+    val fullName: String,
+    val name: String,
+    val cloneUrl: String,
+    val isPrivate: Boolean
+)
 
 data class GitCommit(
     val hash: String,
@@ -38,6 +48,60 @@ class GitManager(private val context: Context, private val rt: RuntimeManager) {
 
     private fun saveRemote(site: Site, url: String) {
         prefs.edit().putString("remote_${site.id}", url).apply()
+    }
+
+    suspend fun listRepos(tok: String): List<GitHubRepo> = withContext(Dispatchers.IO) {
+        val clean = tok.trim()
+        if (clean.isEmpty()) throw IllegalStateException("Enter a GitHub access token to load your repositories.")
+        val repos = mutableListOf<GitHubRepo>()
+        var page = 1
+        while (page <= 5) {
+            val url = "https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page=$page"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 30_000
+                readTimeout = 60_000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Authorization", "Bearer $clean")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                setRequestProperty("User-Agent", "LaraDroid/1.0")
+            }
+            val code = conn.responseCode
+            val body = if (code in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                val err = runCatching {
+                    conn.errorStream?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+                conn.disconnect()
+                val detail = err?.let { runCatching { org.json.JSONObject(it).optString("message") }.getOrNull() }
+                    ?.takeIf { it.isNotBlank() }
+                throw IllegalStateException(
+                    when (code) {
+                        401 -> "GitHub rejected the token (HTTP 401). Check that it is valid."
+                        403 -> "GitHub refused the request (HTTP 403). ${detail ?: "Check the token scopes or rate limit."}"
+                        else -> "GitHub returned HTTP $code. ${detail ?: ""}".trim()
+                    }
+                )
+            }
+            conn.disconnect()
+            val array = JSONArray(body)
+            for (i in 0 until array.length()) {
+                val o = array.getJSONObject(i)
+                val full = o.optString("full_name")
+                val cloneUrl = o.optString("clone_url")
+                if (full.isBlank() || cloneUrl.isBlank()) continue
+                repos += GitHubRepo(
+                    fullName = full,
+                    name = o.optString("name").ifBlank { full.substringAfterLast('/') },
+                    cloneUrl = cloneUrl,
+                    isPrivate = o.optBoolean("private", false)
+                )
+            }
+            if (array.length() < 100) break
+            page++
+        }
+        repos.sortedBy { it.fullName.lowercase() }
     }
 
     fun normalizeUrl(input: String): String {
