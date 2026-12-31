@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.laradroid.app.ftp.FtpManager
 import com.laradroid.app.git.GitManager
 import com.laradroid.app.model.LaravelOptions
 import com.laradroid.app.model.PhpExtensionInfo
@@ -41,6 +42,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val server = ServerManager(rt)
     val db = DbServices(rt)
     private val git = GitManager(app, rt)
+    val ftp = FtpManager(app, rt.log)
     private val store = SiteStore(File(app.filesDir, "sites.json"))
 
     private val _sites = MutableStateFlow<List<Site>>(emptyList())

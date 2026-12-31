@@ -29,11 +29,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -136,6 +137,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     var showPhpExtensions by remember { mutableStateOf(false) }
     var filesSite by remember { mutableStateOf<Site?>(null) }
     var gitSite by remember { mutableStateOf<Site?>(null) }
+    var ftpSite by remember { mutableStateOf<Site?>(null) }
     var terminalSite by remember { mutableStateOf<Site?>(null) }
     var databaseSite by remember { mutableStateOf<Site?>(null) }
     var runtimeDatabase by remember { mutableStateOf<RuntimeType?>(null) }
@@ -217,6 +219,7 @@ fun LaraDroidApp(vm: AppViewModel) {
                     onNew = { showNewSite = true },
                     onFiles = { filesSite = it },
                     onGit = { gitSite = it },
+                    onFtp = { ftpSite = it },
                     onTerminal = { terminalSite = it },
                     onDatabase = { databaseSite = it },
                     onComposerInstall = vm::composerInstall,
@@ -332,6 +335,10 @@ fun LaraDroidApp(vm: AppViewModel) {
         )
     }
 
+    ftpSite?.let { site ->
+        FtpDialog(site, vm.ftp) { ftpSite = null }
+    }
+
     busy?.let { BusyDialog(it) }
 
     error?.let { text ->
@@ -358,6 +365,7 @@ private fun SitesScreen(
     onNew: () -> Unit,
     onFiles: (Site) -> Unit,
     onGit: (Site) -> Unit,
+    onFtp: (Site) -> Unit,
     onTerminal: (Site) -> Unit,
     onDatabase: (Site) -> Unit,
     onComposerInstall: (Site) -> Unit,
@@ -408,6 +416,7 @@ private fun SitesScreen(
                 onDelete = { onDelete(site) },
                 onFiles = { onFiles(site) },
                 onGit = { onGit(site) },
+                onFtp = { onFtp(site) },
                 onTerminal = { onTerminal(site) },
                 onDatabase = { onDatabase(site) },
                 onComposerInstall = { onComposerInstall(site) },
@@ -431,6 +440,7 @@ private fun SiteCard(
     onDelete: () -> Unit,
     onFiles: () -> Unit,
     onGit: () -> Unit,
+    onFtp: () -> Unit,
     onTerminal: () -> Unit,
     onDatabase: () -> Unit,
     onComposerInstall: () -> Unit,
@@ -549,6 +559,14 @@ private fun SiteCard(
                             onClick = {
                                 menuOpen = false
                                 onGit()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("FTP") },
+                            leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onFtp()
                             }
                         )
                         DropdownMenuItem(
@@ -1578,7 +1596,7 @@ private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
                             onDismiss()
                         }
                     }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                     Column(Modifier.weight(1f)) {
                         val title = editPath?.substringAfterLast('/') ?: if (relDir.isEmpty()) site.name else relDir
@@ -1820,7 +1838,7 @@ private fun PhpIniEditorDialog(
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                     Column(Modifier.weight(1f)) {
                         Text("php.ini", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
