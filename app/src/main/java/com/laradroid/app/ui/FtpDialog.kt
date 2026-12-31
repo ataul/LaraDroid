@@ -88,6 +88,7 @@ fun FtpDialog(
     isGitSite: Boolean,
     loadCommits: suspend () -> List<GitCommit>,
     loadCommitFiles: suspend (String) -> List<String>,
+    startInCommits: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -112,7 +113,7 @@ fun FtpDialog(
     var statusError by remember { mutableStateOf(false) }
     var summary by remember { mutableStateOf<FtpUploadSummary?>(null) }
 
-    var source by remember { mutableStateOf(FtpSource.FILES) }
+    var source by remember { mutableStateOf(if (startInCommits && isGitSite) FtpSource.COMMITS else FtpSource.FILES) }
     var relDir by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var onlyModified by remember { mutableStateOf(true) }

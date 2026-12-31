@@ -141,6 +141,7 @@ fun LaraDroidApp(vm: AppViewModel) {
     var filesSite by remember { mutableStateOf<Site?>(null) }
     var gitSite by remember { mutableStateOf<Site?>(null) }
     var ftpSite by remember { mutableStateOf<Site?>(null) }
+    var ftpStartCommits by remember { mutableStateOf(false) }
     var terminalSite by remember { mutableStateOf<Site?>(null) }
     var databaseSite by remember { mutableStateOf<Site?>(null) }
     var runtimeDatabase by remember { mutableStateOf<RuntimeType?>(null) }
@@ -222,7 +223,7 @@ fun LaraDroidApp(vm: AppViewModel) {
                     onNew = { showNewSite = true },
                     onFiles = { filesSite = it },
                     onGit = { gitSite = it },
-                    onFtp = { ftpSite = it },
+                    onFtp = { ftpStartCommits = false; ftpSite = it },
                     onTerminal = { terminalSite = it },
                     onDatabase = { databaseSite = it },
                     onComposerInstall = vm::composerInstall,
@@ -336,6 +337,11 @@ fun LaraDroidApp(vm: AppViewModel) {
             onPush = { url, token ->
                 gitSite = null
                 vm.pushSite(site, url, token)
+            },
+            onCommits = {
+                gitSite = null
+                ftpStartCommits = true
+                ftpSite = site
             }
         )
     }
@@ -347,7 +353,8 @@ fun LaraDroidApp(vm: AppViewModel) {
             isGitSite = vm.isGitSite(site),
             loadCommits = { vm.gitCommits(site) },
             loadCommitFiles = { hash -> vm.gitCommitFiles(site, hash) },
-            onDismiss = { ftpSite = null }
+            startInCommits = ftpStartCommits,
+            onDismiss = { ftpSite = null; ftpStartCommits = false }
         )
     }
 
@@ -1934,7 +1941,8 @@ private fun GitHubDialog(
     initialToken: String,
     onDismiss: () -> Unit,
     onPull: (String, String) -> Unit,
-    onPush: (String, String) -> Unit
+    onPush: (String, String) -> Unit,
+    onCommits: () -> Unit
 ) {
     var url by remember { mutableStateOf(initialUrl) }
     var token by remember { mutableStateOf(initialToken) }
@@ -1969,12 +1977,17 @@ private fun GitHubDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onPush(url, token) }, enabled = url.isNotBlank()) { Text("Push") }
+            Row {
+                TextButton(onClick = { onPull(url, token) }, enabled = url.isNotBlank()) { Text("Pull") }
+                Spacer(Modifier.width(4.dp))
+                Button(onClick = { onPush(url, token) }, enabled = url.isNotBlank()) { Text("Push") }
+            }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { onPull(url, token) }, enabled = url.isNotBlank()) { Text("Pull") }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
+                Spacer(Modifier.width(4.dp))
+                TextButton(onClick = onCommits) { Text("Commits") }
             }
         }
     )
