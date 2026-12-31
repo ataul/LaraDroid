@@ -265,17 +265,17 @@ fun FtpDialog(site: Site, ftp: FtpManager, onDismiss: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = { Text("Host") },
-                            placeholder = { Text("ftp.example.com or 192.168.1.10") },
-                            singleLine = true,
-                            enabled = !uploading && !testing,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = host,
+                                onValueChange = { host = it },
+                                label = { Text("Host") },
+                                placeholder = { Text("ftp.example.com") },
+                                singleLine = true,
+                                enabled = !uploading && !testing,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(10.dp))
                             OutlinedTextField(
                                 value = port,
                                 onValueChange = { input -> port = input.filter { it.isDigit() }.take(5) },
@@ -284,18 +284,18 @@ fun FtpDialog(site: Site, ftp: FtpManager, onDismiss: () -> Unit) {
                                 singleLine = true,
                                 enabled = !uploading && !testing,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.width(110.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            OutlinedTextField(
-                                value = user,
-                                onValueChange = { user = it },
-                                label = { Text("Username") },
-                                singleLine = true,
-                                enabled = !uploading && !testing,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.width(100.dp)
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = user,
+                            onValueChange = { user = it },
+                            label = { Text("Username") },
+                            singleLine = true,
+                            enabled = !uploading && !testing,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = password,
