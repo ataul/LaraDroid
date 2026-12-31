@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f8f5f0">
+    <meta
+      name="description"
+      content="Build and run Laravel, Go, and Rust web projects right on your Android phone. No root required."
+    >
+    <title>LaraDroid — your dev environment, in your pocket</title>
+    <link rel="icon" href="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png">
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="#top" aria-label="LaraDroid home">
+        <img src="app/src/main/res/drawable-nodpi/ic_app_logo.png" alt="">
+        <span>Lara<span class="brand-accent">Droid</span></span>
+      </a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <a href="#features">Features</a>
+        <a href="#previews">App preview</a>
+        <a href="https://github.com/ataul/laradroid">GitHub</a>
+      </nav>
+      <a class="header-cta" href="https://github.com/ataul/laradroid">
+        View source <span aria-hidden="true">↗</span>
+      </a>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-dot"></span> Your pocket-sized dev environment</div>
+          <h1>Build it.<br><span>Run it.</span><br>Right here.</h1>
+          <p class="hero-description">
+            A real Laravel and web development environment that lives on your Android phone.
+            No laptop. No root. Just you and your next big idea.
+          </p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="https://github.com/ataul/laradroid">
+              Explore on GitHub <span aria-hidden="true">↗</span>
+            </a>
+            <a class="button button-quiet" href="#features">See what you can do <span aria-hidden="true">↓</span></a>
+          </div>
+          <div class="hero-proof">
+            <div class="proof-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.2c0 4.7 3.2 8.9 7.5 9.8 4.3-.9 7.5-5.1 7.5-9.8V6L12 3Zm-1 12.8-3.2-3.2 1.4-1.4 1.8 1.8 4.8-4.8 1.4 1.4-6.2 6.2Z"/></svg>
+            </div>
+            <span><strong>Runs on your device</strong><br>Private by default. Root never needed.</span>
+          </div>
+        </div>
+
+        <div class="hero-art" aria-label="Preview of LaraDroid running on an Android phone">
+          <div class="art-orbit orbit-one"></div>
+          <div class="art-orbit orbit-two"></div>
+          <div class="hero-note note-top"><span class="note-mark">⌘</span> Your stack, your rules</div>
+          <div class="hero-note note-bottom"><span class="live-pulse"></span> Localhost is live</div>
+          <div class="phone phone-main">
+            <div class="phone-bezel">
+              <div class="phone-camera"></div>
+              <div class="phone-screen">
+                <div class="status-bar"><span>9:41</span><span>●●● &nbsp; ◖</span></div>
+                <div class="app-topbar">
+                  <img src="app/src/main/res/drawable-nodpi/ic_app_logo.png" alt="">
+                  <span>LaraDroid</span>
+                  <span class="topbar-more">•••</span>
+                </div>
+                <div class="screen-content">
+                  <div class="screen-kicker">YOUR PROJECTS</div>
+                  <div class="site-card">
+                    <div class="project-heading">
+                      <span class="project-icon laravel-mark">L</span>
+                      <span><strong>my-laravel-app</strong><small>Laravel · PHP 8.3</small></span>
+                      <span class="card-more">•••</span>
+                    </div>
+                    <div class="server-status"><span class="live-pulse"></span> Running <span class="server-port">:8000</span></div>
+                    <div class="site-url">http://127.0.0.1:8000</div>
+                    <div class="open-site">Open site <span aria-hidden="true">↗</span></div>
+                    <div class="site-tools"><span>Files</span><span>Terminal</span><span>Database</span></div>
+                  </div>
+                  <div class="screen-tip"><span class="tip-star">✳</span><span><strong>Ready when you are</strong><small>Your projects stay on this device.</small></span></div>
+                </div>
+                <div class="new-site"><span>＋</span> New site</div>
+                <div class="bottom-tabs"><span class="tab-selected"><i>⌂</i>Sites</span><span><i>⚙</i>Runtimes</span><span><i>≡</i>Logs</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="phone phone-back">
+            <div class="phone-bezel">
+              <div class="phone-camera"></div>
+              <div class="phone-screen runtime-screen">
+                <div class="status-bar"><span>9:41</span><span>●●● &nbsp; ◖</span></div>
+                <div class="app-topbar">
+                  <img src="app/src/main/res/drawable-nodpi/ic_app_logo.png" alt="">
+                  <span>LaraDroid</span>
+                  <span class="topbar-more">•••</span>
+                </div>
+                <div class="screen-content runtime-content">
+                  <div class="runtime-title">Runtimes</div>
+                  <p>Everything you need, installed on your phone.</p>
+                  <div class="runtime-card">
+                    <span class="runtime-symbol php-symbol">php</span><span class="runtime-label"><strong>PHP</strong><small>PHP runtime</small></span><span class="installed-pill">Installed</span>
+                  </div>
+                  <div class="runtime-card">
+                    <span class="runtime-symbol db-symbol">▤</span><span class="runtime-label"><strong>MariaDB</strong><small>Database server</small></span><span class="installed-pill">Installed</span>
+                  </div>
+                  <div class="runtime-card">
+                    <span class="runtime-symbol node-symbol">JS</span><span class="runtime-label"><strong>Node.js + npm</strong><small>JavaScript runtime</small></span><span class="install-mark">↓</span>
+                  </div>
+                  <div class="runtime-card">
+                    <span class="runtime-symbol go-symbol">Go</span><span class="runtime-label"><strong>Go</strong><small>Go runtime</small></span><span class="install-mark">↓</span>
+                  </div>
+                </div>
+                <div class="bottom-tabs"><span><i>⌂</i>Sites</span><span class="tab-selected"><i>⚙</i>Runtimes</span><span><i>≡</i>Logs</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="hero-caption"><span class="caption-line"></span> YOUR WORKSPACE, WHEREVER YOU ARE</div>
+        </div>
+      </section>
+
+      <section class="tech-strip" aria-label="Supported technologies">
+        <span>YOUR TOOLKIT</span>
+        <div class="tech-list">
+          <span><b class="tech-laravel">L</b> Laravel</span>
+          <span><b class="tech-php">php</b> PHP</span>
+          <span><b class="tech-go">Go</b> Go</span>
+          <span><b class="tech-rust">◆</b> Rust</span>
+          <span><b class="tech-node">JS</b> Node.js</span>
+          <span><b class="tech-db">▤</b> MariaDB &amp; PostgreSQL</span>
+        </div>
+      </section>
+
+      <section class="features section-wrap" id="features">
+        <div class="section-intro">
+          <div class="eyebrow"><span class="eyebrow-dot"></span> SMALL DEVICE. FULL STACK.</div>
+          <h2>More than a code editor.<br><span>A whole dev environment.</span></h2>
+          <p>From a fresh project to a running local server, LaraDroid brings the pieces together on Android.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card feature-card-large">
+            <div class="feature-number">01 / BUILD</div>
+            <div class="feature-icon feature-icon-red" aria-hidden="true">⌘</div>
+            <h3>Start with a site.<br>Make it yours.</h3>
+            <p>Create Laravel projects with the Laravel CLI, or start with Go and Rust. Clone an existing project from GitHub and get straight to work.</p>
+            <div class="mini-code" aria-label="Example Laravel command"><span>$</span> laravel new my-app <i>▍</i></div>
+          </article>
+          <article class="feature-card">
+            <div class="feature-number">02 / RUN</div>
+            <div class="feature-icon feature-icon-green" aria-hidden="true"><span></span></div>
+            <h3>Your server.<br>Right on your phone.</h3>
+            <p>Start and stop local sites in a tap. Each project gets its own port, with logs close at hand.</p>
+            <div class="mini-server"><span class="live-pulse"></span><span>localhost</span><strong>LIVE</strong></div>
+          </article>
+          <article class="feature-card">
+            <div class="feature-number">03 / CONNECT</div>
+            <div class="feature-icon feature-icon-blue" aria-hidden="true">⌁</div>
+            <h3>The tools your<br>projects expect.</h3>
+            <p>Install PHP, Composer, Node.js, Go, Rust, MariaDB, and PostgreSQL right inside the app.</p>
+            <div class="runtime-chips"><span>PHP</span><span>Node</span><span>Go</span><span>Rust</span></div>
+          </article>
+          <article class="feature-card feature-card-wide">
+            <div class="feature-number">04 / WORK YOUR WAY</div>
+            <div class="feature-icon feature-icon-purple" aria-hidden="true">⌘</div>
+            <h3>All the little things<br>that make it yours.</h3>
+            <p>Edit project files, run commands in a persistent terminal, manage databases, and push or pull changes with GitHub. Your workflow, in your pocket.</p>
+            <div class="tool-pills"><span>Terminal</span><span>File manager</span><span>SQL editor</span><span>GitHub</span></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="previews" id="previews">
+        <div class="section-wrap preview-inner">
+          <div class="preview-heading">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-dot"></span> MADE FOR YOUR PHONE</div>
+              <h2>Your whole workflow,<br>in one place.</h2>
+            </div>
+            <p>Take a closer look at the LaraDroid workspace. These interface previews reflect the app's current screens and features.</p>
+          </div>
+          <div class="preview-gallery">
+            <article class="preview-item">
+              <div class="preview-window">
+                <div class="preview-window-top"><span></span><span></span><span></span><b>Sites</b></div>
+                <div class="preview-site-card">
+                  <div class="preview-site-title"><span class="project-icon laravel-mark">L</span><span><strong>storefront</strong><small>Laravel · PHP 8.3</small></span><span class="card-more">•••</span></div>
+                  <div class="server-status"><span class="live-pulse"></span> Running <span class="server-port">:8000</span></div>
+                  <div class="site-url">http://127.0.0.1:8000</div>
+                  <div class="preview-open">Open in browser <span>↗</span></div>
+                  <div class="preview-quick-tools"><span>▧ Files</span><span>›_ Terminal</span><span>▤ Database</span></div>
+                </div>
+                <div class="preview-site-card secondary-site">
+                  <div class="preview-site-title"><span class="project-icon go-project">Go</span><span><strong>tiny-api</strong><small>Go · port 8080</small></span><span class="stopped-tag">STOPPED</span></div>
+                  <div class="preview-start">Start site <span>▶</span></div>
+                </div>
+              </div>
+              <div class="preview-caption"><span>01</span><div><strong>Projects at a glance</strong><small>Start, stop, open, and manage each site.</small></div></div>
+            </article>
+            <article class="preview-item">
+              <div class="preview-window runtimes-window">
+                <div class="preview-window-top"><span></span><span></span><span></span><b>Runtimes</b></div>
+                <div class="preview-runtime-card"><span class="runtime-symbol php-symbol">php</span><span class="runtime-label"><strong>PHP</strong><small>PHP 8.3 · Composer</small></span><span class="installed-pill">Installed</span></div>
+                <div class="preview-runtime-card"><span class="runtime-symbol db-symbol">▤</span><span class="runtime-label"><strong>MariaDB</strong><small>Database server</small></span><span class="installed-pill">Installed</span></div>
+                <div class="preview-runtime-card"><span class="runtime-symbol node-symbol">JS</span><span class="runtime-label"><strong>Node.js + npm</strong><small>JavaScript runtime</small></span><span class="install-mark">↓</span></div>
+                <div class="preview-runtime-card"><span class="runtime-symbol rust-symbol">◆</span><span class="runtime-label"><strong>Rust</strong><small>Rust toolchain</small></span><span class="install-mark">↓</span></div>
+              </div>
+              <div class="preview-caption"><span>02</span><div><strong>Pick your stack</strong><small>Install runtimes on demand, no root needed.</small></div></div>
+            </article>
+            <article class="preview-item">
+              <div class="preview-window terminal-window">
+                <div class="preview-window-top terminal-top"><span></span><span></span><span></span><b>Terminal · storefront</b></div>
+                <div class="terminal-content">
+                  <div><span class="terminal-prompt">~/sites/storefront $</span> php artisan migrate</div>
+                  <div class="terminal-success">INFO &nbsp; Preparing database.</div>
+                  <div class="terminal-success">DONE &nbsp; Migration table created.</div>
+                  <div class="terminal-success">DONE &nbsp; Users table created.</div>
+                  <div><span class="terminal-prompt">~/sites/storefront $</span> <i>▍</i></div>
+                </div>
+                <div class="terminal-keys"><span>ESC</span><span>CTRL</span><span>TAB</span><span>↑</span><span>↓</span><span>HOME</span><span>END</span></div>
+              </div>
+              <div class="preview-caption"><span>03</span><div><strong>Get hands-on</strong><small>A persistent shell, right inside your project.</small></div></div>
+            </article>
+          </div>
+          <p class="preview-disclaimer">Interface previews based on the current LaraDroid app UI; not device-captured screenshots.</p>
+        </div>
+      </section>
+
+      <section class="getting-started section-wrap">
+        <div class="getting-card">
+          <div class="getting-copy">
+            <div class="eyebrow"><span class="eyebrow-dot"></span> OPEN SOURCE · BUILT FOR ANDROID</div>
+            <h2>Have an idea?<br><span>Take it mobile.</span></h2>
+            <p>LaraDroid is open source. Explore the code, build the app, and start creating from wherever you are.</p>
+            <a class="button button-light" href="https://github.com/ataul/laradroid">Get started on GitHub <span aria-hidden="true">↗</span></a>
+          </div>
+          <div class="getting-art" aria-hidden="true">
+            <div class="art-glow"></div>
+            <img src="app/src/main/res/drawable-nodpi/ic_app_logo.png" alt="">
+            <div class="orbit-chip chip-php">php</div>
+            <div class="orbit-chip chip-laravel">L</div>
+            <div class="orbit-chip chip-go">Go</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <a class="brand footer-brand" href="#top">
+        <img src="app/src/main/res/drawable-nodpi/ic_app_logo.png" alt="">
+        <span>Lara<span class="brand-accent">Droid</span></span>
+      </a>
+      <p>Made for building, wherever you are.</p>
+      <a href="https://github.com/ataul/laradroid">Open source on GitHub <span aria-hidden="true">↗</span></a>
+    </footer>
+  </body>
+</html>
