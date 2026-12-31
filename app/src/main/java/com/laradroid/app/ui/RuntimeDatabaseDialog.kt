@@ -862,7 +862,7 @@ private fun UserDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                } else if (isMaria && editing != null) {
+                } else if (isMaria) {
                     Text(
                         "Account: ${editing.name}@${editing.host}",
                         style = MaterialTheme.typography.bodySmall,

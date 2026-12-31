@@ -39,7 +39,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -192,7 +192,7 @@ fun LaraDroidApp(vm: AppViewModel) {
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2 },
-                    icon = { Icon(Icons.Default.List, contentDescription = null) },
+                    icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
                     label = { Text("Logs") }
                 )
             }
@@ -813,7 +813,7 @@ private fun RuntimesScreen(
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("Versions") },
-                                        leadingIcon = { Icon(Icons.Default.List, contentDescription = null) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
                                         onClick = {
                                             phpActionsOpen = false
                                             onManagePhpVersions()

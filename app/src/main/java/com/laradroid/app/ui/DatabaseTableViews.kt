@@ -385,9 +385,9 @@ private fun TableDataTab(
                 Spacer(Modifier.height(4.dp))
             }
         }
-        val nextEnabled = state.busy == null && state.totalRows?.let { total ->
+        val nextEnabled = state.busy == null && (state.totalRows?.let { total ->
             ((state.page + 1).toLong() * DB_PAGE_SIZE) < total
-        } ?: (state.busy == null && result.rows.isNotEmpty())
+        } ?: result.rows.isNotEmpty())
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
