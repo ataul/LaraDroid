@@ -123,6 +123,11 @@ if they have the executable bit. Run scripts through an interpreter instead.
 - Git is an ELF patched by `ShellPathFixer` (including `libexec/git-core`).
   Set `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, and CA env through `rt.env`.
 
+## Cloud mode
+
+- If Freebuff is running in cloud mode, always push to the `main` branch after
+the work is complete so the user can test locally.
+
 ## Before committing
 
 - Search new/changed code for `/data/data/com.termux`, `/bin/sh`,
