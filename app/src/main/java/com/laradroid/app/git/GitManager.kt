@@ -150,7 +150,35 @@ class GitManager(private val context: Context, private val rt: RuntimeManager) {
         run(site, listOf("remote", "set-url", "origin", url))
     }
 
-    suspend fun push(site: Site, urlInput: String, progress: (String, Int?) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun modifiedFiles(site: Site): List<String> = withContext(Dispatchers.IO) {
+        val dir = File(site.dir)
+        if (!dir.isDirectory) return@withContext emptyList()
+        if (!isGitRepo(site) || !gitBin.exists()) {
+            // Not a git repo yet: every project file is a candidate for the first push.
+            return@withContext dir.walkTopDown()
+                .filter { it.isFile }
+                .map { it.relativeTo(dir).invariantSeparatorsPath }
+                .filter { it.isNotEmpty() && it != ".git" && !it.startsWith(".git/") }
+                .sorted()
+                .toList()
+        }
+        val result = run(site, listOf("-c", "core.quotepath=false", "status", "--porcelain", "-uall"))
+        if (result.code != 0) return@withContext emptyList()
+        result.out.lines().mapNotNull { line ->
+            if (line.length < 4) return@mapNotNull null
+            val path = line.substring(3).substringAfter(" -> ").trim().trim('"').replace('\\', '/')
+            if (path.isEmpty() || path == ".git" || path.startsWith(".git/")) return@mapNotNull null
+            path
+        }.distinct().sorted()
+    }
+
+    suspend fun push(
+        site: Site,
+        urlInput: String,
+        files: List<String> = emptyList(),
+        message: String = "",
+        progress: (String, Int?) -> Unit
+    ) = withContext(Dispatchers.IO) {
         progress("Checking git…", null)
         ensureGit(progress)
         val url = normalizeUrl(urlInput).ifBlank { remoteUrl(site) }
@@ -158,15 +186,19 @@ class GitManager(private val context: Context, private val rt: RuntimeManager) {
         saveRemote(site, url)
 
         initRepo(site, url)
-        progress("Saving changes…", null)
-        val add = run(site, listOf("add", "-A"))
-        if (add.code != 0) throw IllegalStateException("git add failed\n${add.tail()}")
+        val selected = files.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (selected.isNotEmpty()) {
+            progress("Saving changes…", null)
+            val add = run(site, listOf("add", "--") + selected)
+            if (add.code != 0) throw IllegalStateException("git add failed\n${add.tail()}")
 
-        val staged = run(site, listOf("diff", "--cached", "--quiet"))
-        if (staged.code != 0) {
-            progress("Committing changes…", null)
-            val commit = run(site, listOf("commit", "-m", "Update from LaraDroid"))
-            if (commit.code != 0) throw IllegalStateException("git commit failed\n${commit.tail()}")
+            val staged = run(site, listOf("diff", "--cached", "--quiet"))
+            if (staged.code != 0) {
+                progress("Committing changes…", null)
+                val comment = message.trim().ifBlank { "Update from LaraDroid" }
+                val commit = run(site, listOf("commit", "-m", comment))
+                if (commit.code != 0) throw IllegalStateException("git commit failed\n${commit.tail()}")
+            }
         }
 
         val branch = currentBranch(site)

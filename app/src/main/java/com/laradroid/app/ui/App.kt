@@ -142,6 +142,9 @@ fun LaraDroidApp(vm: AppViewModel) {
     var showPhpExtensions by remember { mutableStateOf(false) }
     var filesSite by remember { mutableStateOf<Site?>(null) }
     var gitSite by remember { mutableStateOf<Site?>(null) }
+    var gitPushSite by remember { mutableStateOf<Site?>(null) }
+    var gitPushUrl by remember { mutableStateOf("") }
+    var gitPushToken by remember { mutableStateOf("") }
     var ftpSite by remember { mutableStateOf<Site?>(null) }
     var ftpStartCommits by remember { mutableStateOf(false) }
     var terminalSite by remember { mutableStateOf<Site?>(null) }
@@ -338,13 +341,28 @@ fun LaraDroidApp(vm: AppViewModel) {
             },
             onPush = { url, token ->
                 gitSite = null
-                vm.pushSite(site, url, token)
+                gitPushUrl = url
+                gitPushToken = token
+                gitPushSite = site
             },
             onCommits = {
                 gitSite = null
                 ftpStartCommits = true
                 ftpSite = site
             }
+        )
+    }
+
+    gitPushSite?.let { site ->
+        GitPushDialog(
+            site = site,
+            url = gitPushUrl,
+            loadFiles = { vm.gitModifiedFiles(site) },
+            onConfirm = { files, comment ->
+                gitPushSite = null
+                vm.pushSite(site, gitPushUrl, gitPushToken, files, comment)
+            },
+            onDismiss = { gitPushSite = null }
         )
     }
 
@@ -1979,7 +1997,7 @@ private fun GitHubDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Pull downloads and merges the latest files. Push commits your changes and uploads them. The token is saved only on this device.",
+                    "Pull downloads and merges the latest files. Push lets you select the modified files to upload and add a comment. The token is saved only on this device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1999,6 +2017,120 @@ private fun GitHubDialog(
                 TextButton(onClick = onCommits) { Text("Commits") }
             }
         }
+    )
+}
+
+@Composable
+private fun GitPushDialog(
+    site: Site,
+    url: String,
+    loadFiles: suspend () -> List<String>,
+    onConfirm: (List<String>, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var files by remember(url) { mutableStateOf<List<String>?>(null) }
+    var loadError by remember(url) { mutableStateOf<String?>(null) }
+    var selected by remember(url) { mutableStateOf(setOf<String>()) }
+    var comment by remember(url) { mutableStateOf("") }
+    LaunchedEffect(url) {
+        try {
+            val list = loadFiles()
+            files = list
+            selected = list.toSet()
+        } catch (e: Exception) {
+            loadError = e.message ?: e.toString()
+            files = emptyList()
+        }
+    }
+    val loaded = files ?: emptyList()
+    val needComment = selected.isNotEmpty()
+    val canPush = files != null && (!needComment || comment.isNotBlank())
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Push · ${site.name}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Select the modified files to commit and push. Files you leave unselected stay in the site folder.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                when {
+                    files == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Loading modified files…", style = MaterialTheme.typography.bodySmall)
+                    }
+                    loadError != null -> Text(
+                        "Could not read modified files: $loadError",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    loaded.isEmpty() -> Text(
+                        "No modified files. Push uploads your existing local commits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    else -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${loaded.size} modified file${if (loaded.size == 1) "" else "s"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { selected = loaded.toSet() }, enabled = selected.size != loaded.size) { Text("Select all") }
+                            TextButton(onClick = { selected = emptySet() }, enabled = selected.isNotEmpty()) { Text("Clear") }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                loaded.forEach { rel ->
+                                    val checked = rel in selected
+                                    val toggle = { selected = if (checked) selected - rel else selected + rel }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().clickable { toggle() }.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Checkbox(checked = checked, onCheckedChange = { toggle() })
+                                        Text(rel, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it },
+                    label = { Text("Comment") },
+                    placeholder = { Text("Describe your changes") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (needComment && comment.isBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Enter a comment to push the selected files.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(loaded.filter { it in selected }, comment.trim()) },
+                enabled = canPush
+            ) {
+                Text(if (selected.isEmpty()) "Push" else "Push ${selected.size} file${if (selected.size == 1) "" else "s"}")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
 
