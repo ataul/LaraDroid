@@ -978,7 +978,7 @@ private fun RuntimesScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (!isDb && info?.installed != true) {
+                        if (info?.installed != true) {
                             Button(onClick = { onInstall(meta.type) }) {
                                 Text("Install")
                             }
