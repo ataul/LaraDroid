@@ -1130,12 +1130,14 @@ private fun NewSiteDialog(
     var reposLoading by remember { mutableStateOf(false) }
     var reposError by remember { mutableStateOf<String?>(null) }
     var repoMenuOpen by remember { mutableStateOf(false) }
+    var repoQuery by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     LaunchedEffect(token) {
         repos = emptyList()
         reposLoaded = false
         reposError = null
         repoMenuOpen = false
+        repoQuery = ""
     }
     var advancedOpen by remember { mutableStateOf(false) }
     var starterKit by remember { mutableStateOf("none") }
@@ -1223,69 +1225,100 @@ private fun NewSiteDialog(
                     )
                     if (token.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
-                        Box {
-                            OutlinedButton(
-                                onClick = {
-                                    if (reposLoaded) {
-                                        repoMenuOpen = true
-                                    } else if (!reposLoading) {
-                                        reposLoading = true
-                                        reposError = null
-                                        scope.launch {
-                                            try {
-                                                repos = loadRepos(token)
-                                                reposLoaded = true
-                                                repoMenuOpen = true
-                                            } catch (e: Exception) {
-                                                reposError = e.message ?: e.toString()
-                                            } finally {
-                                                reposLoading = false
+                        OutlinedButton(
+                            onClick = {
+                                if (reposLoaded) {
+                                    repoMenuOpen = !repoMenuOpen
+                                } else if (!reposLoading) {
+                                    reposLoading = true
+                                    reposError = null
+                                    scope.launch {
+                                        try {
+                                            repos = loadRepos(token)
+                                            reposLoaded = true
+                                            repoQuery = ""
+                                            repoMenuOpen = true
+                                        } catch (e: Exception) {
+                                            reposError = e.message ?: e.toString()
+                                        } finally {
+                                            reposLoading = false
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !reposLoading,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (reposLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Loading repositories…")
+                            } else {
+                                Text(
+                                    if (reposLoaded) "Choose from your repositories (${repos.size})"
+                                    else "Load repositories from GitHub"
+                                )
+                            }
+                        }
+                        if (reposLoaded) {
+                            val matches = if (repoQuery.isBlank()) {
+                                repos
+                            } else {
+                                val q = repoQuery.trim().lowercase()
+                                repos.filter { it.fullName.lowercase().contains(q) }
+                            }
+                            if (repoMenuOpen) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedTextField(
+                                    value = repoQuery,
+                                    onValueChange = { repoQuery = it },
+                                    label = { Text("Search repositories") },
+                                    placeholder = { Text("Type a repository name") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.None,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)
+                                ) {
+                                    if (matches.isEmpty()) {
+                                        Text(
+                                            if (repos.isEmpty()) "No repositories found" else "No matching repositories",
+                                            modifier = Modifier.padding(12.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                                            matches.forEach { repo ->
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            repoMenuOpen = false
+                                                            repoUrl = repo.cloneUrl
+                                                            if (name.isBlank()) {
+                                                                name = uniqueSiteName(repo.name, existingNames)
+                                                            }
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                ) {
+                                                    Text(repo.fullName, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                                                    Text(
+                                                        if (repo.isPrivate) "Private" else "Public",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                },
-                                enabled = !reposLoading,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (reposLoading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Loading repositories…")
-                                } else {
-                                    Text(
-                                        if (reposLoaded) "Choose from your repositories (${repos.size})"
-                                        else "Load repositories from GitHub"
-                                    )
-                                }
-                            }
-                            DropdownMenu(expanded = repoMenuOpen, onDismissRequest = { repoMenuOpen = false }) {
-                                if (repos.isEmpty()) {
-                                    DropdownMenuItem(
-                                        text = { Text("No repositories found") },
-                                        enabled = false,
-                                        onClick = {}
-                                    )
-                                }
-                                repos.forEach { repo ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(repo.fullName, maxLines = 1)
-                                                Text(
-                                                    if (repo.isPrivate) "Private" else "Public",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            repoMenuOpen = false
-                                            repoUrl = repo.cloneUrl
-                                            if (name.isBlank()) {
-                                                name = uniqueSiteName(repo.name, existingNames)
-                                            }
-                                        }
-                                    )
                                 }
                             }
                         }
