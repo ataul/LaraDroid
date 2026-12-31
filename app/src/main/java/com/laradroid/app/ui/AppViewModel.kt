@@ -87,6 +87,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun gitCommitFiles(site: Site, hash: String): List<String> = git.changedFiles(site, hash)
 
+    suspend fun gitModifiedFiles(site: Site): List<String> = git.modifiedFiles(site)
+
     val serverStates: StateFlow<Map<String, ServerState>> = server.states
 
     val dbStates: StateFlow<Map<RuntimeType, DbServiceState>> = db.states
@@ -361,7 +363,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun pushSite(site: Site, url: String, token: String) {
+    fun pushSite(site: Site, url: String, token: String, files: List<String>, message: String) {
         if (_busy.value != null) return
         git.saveToken(token)
         viewModelScope.launch {
@@ -369,7 +371,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var ok: String? = null
             try {
                 _busy.value = BusyState("Pushing ${site.name}", "Preparing…")
-                git.push(site, url) { msg, pct ->
+                git.push(site, url, files, message) { msg, pct ->
                     _busy.value = BusyState("Pushing ${site.name}", msg, pct)
                 }
                 ok = "Pushed '${site.name}' to GitHub"
