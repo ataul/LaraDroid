@@ -95,7 +95,7 @@ fun FtpDialog(
     val initial = remember(site.id) { ftp.config(site) }
 
     var config by remember { mutableStateOf(initial) }
-    var settingsOpen by remember { mutableStateOf(!initial.isConfigured) }
+    var settingsOpen by remember { mutableStateOf(!initial.isConfigured && !(startInCommits && isGitSite)) }
     var host by remember { mutableStateOf(initial.host) }
     var port by remember { mutableStateOf(initial.port.toString()) }
     var user by remember { mutableStateOf(initial.user) }
@@ -375,12 +375,14 @@ fun FtpDialog(
                     )
                 } else {
                     Column(Modifier.fillMaxSize()) {
-                        FtpConnectionCard(
-                            config = config, connected = connected, testing = testing,
-                            enabled = !testing && !uploading,
-                            onConnect = { testConnection(config) }
-                        )
-                        Spacer(Modifier.height(8.dp))
+                        if (config.isConfigured) {
+                            FtpConnectionCard(
+                                config = config, connected = connected, testing = testing,
+                                enabled = !testing && !uploading,
+                                onConnect = { testConnection(config) }
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
                         status?.let { message ->
                             FtpStatusCard(message, statusError)
                             Spacer(Modifier.height(8.dp))
