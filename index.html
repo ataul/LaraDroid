@@ -23,8 +23,8 @@
         <a href="#previews">App preview</a>
         <a href="https://github.com/ataul/laradroid">GitHub</a>
       </nav>
-      <a class="header-cta" href="https://github.com/ataul/laradroid">
-        View source <span aria-hidden="true">↗</span>
+      <a class="header-cta" href="https://github.com/ataul/LaraDroid/releases/download/Alpha/app-debug.apk">
+        Download <span aria-hidden="true">↓</span>
       </a>
     </header>
 
@@ -181,33 +181,33 @@
           </div>
           <div class="preview-gallery">
             <article class="preview-item">
-              <div class="preview-window actual-screen">
+              <button class="preview-window actual-screen screenshot-trigger" type="button" aria-label="View screenshot: LaraDroid sites screen">
                 <img src="assets/screenshots/sites.png" alt="LaraDroid sites screen showing a stopped Laravel project">
-              </div>
+              </button>
               <div class="preview-caption"><span>01</span><div><strong>Projects at a glance</strong><small>Start, stop, and open each site.</small></div></div>
             </article>
             <article class="preview-item">
-              <div class="preview-window actual-screen">
+              <button class="preview-window actual-screen screenshot-trigger" type="button" aria-label="View screenshot: LaraDroid runtimes screen">
                 <img src="assets/screenshots/runtimes.png" alt="LaraDroid runtimes screen showing PHP and Go">
-              </div>
+              </button>
               <div class="preview-caption"><span>02</span><div><strong>Pick your stack</strong><small>Install runtimes on demand, without root.</small></div></div>
             </article>
             <article class="preview-item">
-              <div class="preview-window actual-screen">
+              <button class="preview-window actual-screen screenshot-trigger" type="button" aria-label="View screenshot: LaraDroid project menu">
                 <img src="assets/screenshots/menu.png" alt="LaraDroid project menu with database, files, terminal, and build tools">
-              </div>
+              </button>
               <div class="preview-caption"><span>03</span><div><strong>Every project action</strong><small>Run migrations, seeds, Composer, npm, and GitHub.</small></div></div>
             </article>
             <article class="preview-item">
-              <div class="preview-window actual-screen">
+              <button class="preview-window actual-screen screenshot-trigger" type="button" aria-label="View screenshot: LaraDroid file manager">
                 <img src="assets/screenshots/files.png" alt="LaraDroid file manager showing the Laravel project folders">
-              </div>
+              </button>
               <div class="preview-caption"><span>04</span><div><strong>Browse project files</strong><small>Create folders and files without leaving the app.</small></div></div>
             </article>
             <article class="preview-item">
-              <div class="preview-window actual-screen">
+              <button class="preview-window actual-screen screenshot-trigger" type="button" aria-label="View screenshot: LaraDroid database browser">
                 <img src="assets/screenshots/database.png" alt="LaraDroid database table browser showing hundreds of tables">
-              </div>
+              </button>
               <div class="preview-caption"><span>05</span><div><strong>Manage your database</strong><small>Browse tables, run SQL, and import data.</small></div></div>
             </article>
           </div>
@@ -242,5 +242,11 @@
       <p>Made for building, wherever you are.</p>
       <a href="https://github.com/ataul/laradroid">Open source on GitHub <span aria-hidden="true">↗</span></a>
     </footer>
+    <dialog class="lightbox" aria-label="Screenshot preview">
+      <button class="lightbox-close" type="button" aria-label="Close screenshot">×</button>
+      <img class="lightbox-image" alt="">
+      <p class="lightbox-caption"></p>
+    </dialog>
+    <script src="script.js" defer></script>
   </body>
 </html>
