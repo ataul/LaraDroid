@@ -88,34 +88,34 @@ class FtpClient(
         val cwd = changeDirectory(folder)
         if (!cwd.ok) throw FtpException("Cannot open remote folder '$folder': ${cwd.text}")
 
+        val mlsdRaw = tryList("MLSD")
+        val mlsdEntries = mlsdRaw?.let { raw -> raw.lines().mapNotNull { parseMlsd(it) } }.orEmpty()
+        if (mlsdEntries.isNotEmpty()) return sortEntries(mlsdEntries)
+
+        val listRaw = tryList("LIST")
+            ?: throw FtpException("Server refused folder listing for '$folder'")
+        val candidates = listRaw.lines().map { it.trimEnd() }.filter { it.isNotBlank() && !it.startsWith("total ") }
+        val listEntries = candidates.mapNotNull { parseList(it) }
+        if (listEntries.isEmpty() && mlsdEntries.isEmpty() && candidates.isNotEmpty()) {
+            val sample = candidates.first().take(120)
+            throw FtpException("Could not read the server's file listing (sample: $sample)")
+        }
+        return sortEntries(if (listEntries.isNotEmpty()) listEntries else mlsdEntries)
+    }
+
+    private fun tryList(command: String): String? {
         val data = openDataConnection()
-        val raw = try {
-            var sent = command("MLSD")
-            if (sent.code != 150 && sent.code != 125) {
-                sent = command("LIST")
-            }
-            if (sent.code != 150 && sent.code != 125) {
-                throw FtpException("Server refused folder listing: ${sent.text}")
-            }
+        return try {
+            val sent = command(command)
+            if (sent.code != 150 && sent.code != 125) return null
             data.soTimeout = DATA_TIMEOUT
             val bytes = data.getInputStream().use { it.readBytes() }
             val done = readReply()
-            if (done.code != 226 && done.code != 250) {
-                throw FtpException("Folder listing did not finish: ${done.text}")
-            }
+            if (done.code != 226 && done.code != 250) return null
             String(bytes, Charsets.UTF_8)
         } finally {
             runCatching { data.close() }
         }
-
-        val usingMlsd = raw.lines().any { it.contains("type=") && it.contains(";") }
-        return raw.lines()
-            .map { it.trimEnd() }
-            .filter { it.isNotEmpty() && it != "." && it != ".." }
-            .mapNotNull { line -> if (usingMlsd) parseMlsd(line) else parseList(line) }
-            .filter { it.name != "." && it.name != ".." }
-            .distinctBy { "${it.isDir}:${it.name}" }
-            .sortedWith(compareByDescending<FtpRemoteEntry> { it.isDir }.thenBy { it.name.lowercase() })
     }
 
     /** Reads a remote text file into memory, rejecting large or binary files. */
@@ -150,36 +150,66 @@ class FtpClient(
         return String(bytes, Charsets.UTF_8)
     }
 
-    private fun parseMlsd(line: String): FtpRemoteEntry? {
-        val parts = line.split(";", limit = 2)
-        if (parts.size < 2) return null
-        val facts = mutableMapOf<String, String>()
-        val raw = parts[0].trim().lowercase().split('=')
-        var i = 0
-        while (i + 1 < raw.size) {
-            facts[raw[i].trim()] = raw[i + 1].trim()
-            i += 2
+    private fun sortEntries(entries: List<FtpRemoteEntry>): List<FtpRemoteEntry> =
+        entries.filter { it.name != "." && it.name != ".." }
+            .distinctBy { "${it.isDir}:${it.name}" }
+            .sortedWith(compareByDescending<FtpRemoteEntry> { it.isDir }.thenBy { it.name.lowercase() })
+
+    internal fun parseMlsd(line: String): FtpRemoteEntry? {
+        // MLSD: type=file;size=123;modify=20240101000000; filename.txt
+        val factsPart: String
+        val name: String
+        if (line.startsWith(" ")) {
+            // RFC 3659: a leading space means no facts, the rest is the file name.
+            factsPart = ""
+            name = line.trimStart()
+        } else {
+            val sep = line.indexOf("; ")
+            if (sep >= 0) {
+                factsPart = line.substring(0, sep)
+                name = line.substring(sep + 2)
+            } else {
+            val match = Regex("^((?:[^;=]+=[^;]*;)*[^;=]+=[^;]*)\\s+(.+)$").find(line)
+                    ?: return null
+                factsPart = match.groupValues[1]
+                name = match.groupValues[2]
+            }
         }
-        val type = facts["type"] ?: return null
-        val name = parts[1].trim().substringAfterLast('/')
-        if (name.isEmpty()) return null
-        return FtpRemoteEntry(name, type == "dir" || type == "cdir" || type == "pdir", facts["size"]?.toLongOrNull() ?: 0L)
+        val facts = factsPart.split(';').mapNotNull { token ->
+            val eq = token.indexOf('=')
+            if (eq <= 0) null else token.substring(0, eq).trim().lowercase() to token.substring(eq + 1).trim()
+        }.toMap()
+        val cleanName = name.trim().substringAfterLast('/')
+        if (cleanName.isEmpty()) return null
+        val type = facts["type"]?.lowercase()
+        if (type == null && facts.isNotEmpty()) return null
+        return FtpRemoteEntry(cleanName, type == "dir" || type == "cdir" || type == "pdir", facts["size"]?.toLongOrNull() ?: 0L)
     }
 
-    private fun parseList(line: String): FtpRemoteEntry? {
-        val unix = Regex("^([bcdlps-])\\S+\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s+\\S+\\s+(.+)$").find(line)
-        if (unix != null) {
-            val name = unix.groupValues[3].trim()
-            val isDir = unix.groupValues[1] == "d"
-            val size = unix.groupValues[2].toLongOrNull() ?: 0L
-            return FtpRemoteEntry(name.substringBefore(" -> "), isDir, size)
+    private val listDate = Regex(
+        "(?:[A-Za-z]{3}\\s+\\d{1,2}\\s+(?:\\d{1,2}:\\d{2}(?::\\d{2})?|\\d{4})|" +
+            "\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}(?::\\d{2})?|" +
+            "\\d{1,2}-\\d{1,2}-\\d{2,4}\\s+\\d{1,2}:\\d{2}\\s*[AP]M)",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun parseList(line: String): FtpRemoteEntry? {
+        if (line.isBlank() || line.startsWith("total ")) return null
+        val unixPerm = line.matches(Regex("^[bcdlps-][rwxstST-]{9}.*"))
+        if (unixPerm) {
+            val date = listDate.find(line) ?: return null
+            val prefix = line.substring(0, date.range.first).trim().split(Regex("\\s+"))
+            val isDir = prefix.firstOrNull()?.startsWith("d") == true
+            val size = prefix.lastOrNull { it.all(Char::isDigit) }?.toLongOrNull() ?: 0L
+            val name = line.substring(date.range.last + 1).trim().substringBefore(" -> ")
+            if (name.isEmpty()) return null
+            return FtpRemoteEntry(name, isDir, size)
         }
+        // Windows / DOS style: 01-01-26  12:00PM  <DIR>  folder
         val dos = Regex("^\\S+\\s+\\S+\\s+(<DIR>|\\d+)\\s+(.+)$", RegexOption.IGNORE_CASE).find(line)
-        if (dos != null) {
-            val dir = dos.groupValues[1].equals("<DIR>", ignoreCase = true)
-            return FtpRemoteEntry(dos.groupValues[2].trim(), dir, if (dir) 0L else dos.groupValues[1].toLongOrNull() ?: 0L)
-        }
-        return null
+            ?: return null
+        val dir = dos.groupValues[1].equals("<DIR>", ignoreCase = true)
+        return FtpRemoteEntry(dos.groupValues[2].trim(), dir, if (dir) 0L else dos.groupValues[1].toLongOrNull() ?: 0L)
     }
 
     fun upload(remotePath: String, file: File) {
