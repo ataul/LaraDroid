@@ -246,6 +246,18 @@ fun FtpDialog(
         refreshKey++
     }
 
+    fun setRemoteAsDefaultRoot() {
+        val newRoot = FtpConfig.normalizeRoot(remoteDir)
+        val newConfig = config.copy(rootDir = newRoot)
+        ftp.saveConfig(site, newConfig)
+        config = newConfig
+        rootDir = newRoot
+        remoteDir = newRoot
+        status = "Default root directory set to $newRoot"
+        statusError = false
+        refreshKey++
+    }
+
     fun uploadSelected(rels: List<String>) {
         if (uploading || testing) return
         val clean = rels.distinct().sorted()
@@ -402,6 +414,7 @@ fun FtpDialog(
                                 uploading = uploading,
                                 onOpenDir = { name -> remoteDir = joinRemote(remoteDir, name); remoteFile = null },
                                 onParent = { remoteDir = remoteParent(remoteDir, config.root); remoteFile = null },
+                                onSetDefaultRoot = { setRemoteAsDefaultRoot() },
                                 onRefresh = { refreshKey++ },
                                 onOpenFile = { name ->
                                     val path = joinRemote(remoteDir, name)
@@ -634,6 +647,7 @@ private fun ColumnScope.RemoteSourceView(
     uploading: Boolean,
     onOpenDir: (String) -> Unit,
     onParent: () -> Unit,
+    onSetDefaultRoot: () -> Unit,
     onRefresh: () -> Unit,
     onOpenFile: (String) -> Unit,
     onCloseFile: () -> Unit
@@ -667,6 +681,7 @@ private fun ColumnScope.RemoteSourceView(
 
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text(remoteDir, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        TextButton(onClick = onSetDefaultRoot, enabled = remoteDir != config.root) { Text("Set default") }
         TextButton(onClick = onParent, enabled = remoteDir != "/" && remoteDir != config.root) { Text("Up") }
         TextButton(onClick = onRefresh, enabled = !loading) { Text("Refresh") }
     }
