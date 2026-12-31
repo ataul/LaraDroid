@@ -336,7 +336,14 @@ fun LaraDroidApp(vm: AppViewModel) {
     }
 
     ftpSite?.let { site ->
-        FtpDialog(site, vm.ftp) { ftpSite = null }
+        FtpDialog(
+            site = site,
+            ftp = vm.ftp,
+            isGitSite = vm.isGitSite(site),
+            loadCommits = { vm.gitCommits(site) },
+            loadCommitFiles = { hash -> vm.gitCommitFiles(site, hash) },
+            onDismiss = { ftpSite = null }
+        )
     }
 
     busy?.let { BusyDialog(it) }

@@ -79,6 +79,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun gitRemote(site: Site): String = git.remoteUrl(site)
 
+    fun isGitSite(site: Site): Boolean = git.isGitRepo(site)
+
+    suspend fun gitCommits(site: Site): List<com.laradroid.app.git.GitCommit> = git.recentCommits(site)
+
+    suspend fun gitCommitFiles(site: Site, hash: String): List<String> = git.changedFiles(site, hash)
+
     val serverStates: StateFlow<Map<String, ServerState>> = server.states
 
     val dbStates: StateFlow<Map<RuntimeType, DbServiceState>> = db.states

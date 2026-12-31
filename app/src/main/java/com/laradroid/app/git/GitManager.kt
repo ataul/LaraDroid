@@ -7,6 +7,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+data class GitCommit(
+    val hash: String,
+    val shortHash: String,
+    val subject: String,
+    val author: String,
+    val time: Long
+)
+
 /**
  * Runs git for a site folder.
  * Git comes from the Termux repository and installs on first use.
@@ -25,6 +33,8 @@ class GitManager(private val context: Context, private val rt: RuntimeManager) {
     }
 
     fun remoteUrl(site: Site): String = prefs.getString("remote_${site.id}", "") ?: ""
+
+    fun isGitRepo(site: Site): Boolean = File(site.dir, ".git").isDirectory
 
     private fun saveRemote(site: Site, url: String) {
         prefs.edit().putString("remote_${site.id}", url).apply()
@@ -161,6 +171,40 @@ class GitManager(private val context: Context, private val rt: RuntimeManager) {
             }
         }
         return null
+    }
+
+    suspend fun recentCommits(site: Site, limit: Int = 30): List<GitCommit> = withContext(Dispatchers.IO) {
+        if (!isGitRepo(site)) return@withContext emptyList()
+        if (!gitBin.exists()) return@withContext emptyList()
+        val format = "%H%x1f%s%x1f%an%x1f%ct"
+        val result = run(site, listOf("log", "--max-count=$limit", "--pretty=format:$format"))
+        if (result.code != 0) return@withContext emptyList()
+        result.out.lines().mapNotNull { line ->
+            val parts = line.split("\u001f")
+            if (parts.size < 4) return@mapNotNull null
+            val hash = parts[0].trim()
+            if (!Regex("[0-9a-f]{7,40}").matches(hash)) return@mapNotNull null
+            GitCommit(
+                hash = hash,
+                shortHash = hash.take(8),
+                subject = parts[1].trim().ifEmpty { "(no message)" },
+                author = parts[2].trim(),
+                time = parts[3].trim().toLongOrNull()?.let { it * 1000L } ?: 0L
+            )
+        }
+    }
+
+    suspend fun changedFiles(site: Site, commit: String): List<String> = withContext(Dispatchers.IO) {
+        if (!isGitRepo(site)) return@withContext emptyList()
+        if (!gitBin.exists()) return@withContext emptyList()
+        if (!Regex("[0-9a-f]{7,40}").matches(commit)) return@withContext emptyList()
+        val result = run(site, listOf("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", commit))
+        if (result.code != 0) return@withContext emptyList()
+        result.out.lines()
+            .map { it.trim().replace('\\', '/') }
+            .filter { it.isNotEmpty() && !it.startsWith(".git/") }
+            .distinct()
+            .sorted()
     }
 
     private data class GitResult(val code: Int, val out: String) {

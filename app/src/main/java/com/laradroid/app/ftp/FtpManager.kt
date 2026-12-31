@@ -168,6 +168,28 @@ class FtpManager(private val context: Context, private val log: AppLog) {
         }
     }
 
+    suspend fun listRemote(config: FtpConfig, dir: String): List<FtpRemoteEntry> = withContext(Dispatchers.IO) {
+        if (!config.isValid) throw IllegalStateException("FTP settings are not complete.")
+        val client = FtpClient(config.host.trim(), config.port, config.user.trim(), config.password)
+        try {
+            client.connect()
+            client.list(dir)
+        } finally {
+            runCatching { client.close() }
+        }
+    }
+
+    suspend fun readRemoteText(config: FtpConfig, remotePath: String): String = withContext(Dispatchers.IO) {
+        if (!config.isValid) throw IllegalStateException("FTP settings are not complete.")
+        val client = FtpClient(config.host.trim(), config.port, config.user.trim(), config.password)
+        try {
+            client.connect()
+            client.readTextFile(remotePath)
+        } finally {
+            runCatching { client.close() }
+        }
+    }
+
     suspend fun upload(
         site: Site,
         config: FtpConfig,

@@ -8,6 +8,12 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 
+data class FtpRemoteEntry(
+    val name: String,
+    val isDir: Boolean,
+    val size: Long
+)
+
 /** A small FTP error with a message that can be shown to the user. */
 class FtpException(message: String) : IOException(message)
 
@@ -71,6 +77,109 @@ class FtpClient(
         if (!reply.ok) return ""
         val match = Regex("\"(.+)\"").find(reply.text)
         return match?.groupValues?.get(1) ?: reply.text
+    }
+
+    /**
+     * Lists a remote folder using MLSD when available, otherwise LIST.
+     * Entries are returned for the requested folder.
+     */
+    fun list(dir: String): List<FtpRemoteEntry> {
+        val folder = cleanPath(dir)
+        val cwd = changeDirectory(folder)
+        if (!cwd.ok) throw FtpException("Cannot open remote folder '$folder': ${cwd.text}")
+
+        val data = openDataConnection()
+        val raw = try {
+            var sent = command("MLSD")
+            if (sent.code != 150 && sent.code != 125) {
+                sent = command("LIST")
+            }
+            if (sent.code != 150 && sent.code != 125) {
+                throw FtpException("Server refused folder listing: ${sent.text}")
+            }
+            data.soTimeout = DATA_TIMEOUT
+            val bytes = data.getInputStream().use { it.readBytes() }
+            val done = readReply()
+            if (done.code != 226 && done.code != 250) {
+                throw FtpException("Folder listing did not finish: ${done.text}")
+            }
+            String(bytes, Charsets.UTF_8)
+        } finally {
+            runCatching { data.close() }
+        }
+
+        val usingMlsd = raw.lines().any { it.contains("type=") && it.contains(";") }
+        return raw.lines()
+            .map { it.trimEnd() }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .mapNotNull { line -> if (usingMlsd) parseMlsd(line) else parseList(line) }
+            .filter { it.name != "." && it.name != ".." }
+            .distinctBy { "${it.isDir}:${it.name}" }
+            .sortedWith(compareByDescending<FtpRemoteEntry> { it.isDir }.thenBy { it.name.lowercase() })
+    }
+
+    /** Reads a remote text file into memory, rejecting large or binary files. */
+    fun readTextFile(remotePath: String, maxBytes: Int = MAX_TEXT_BYTES): String {
+        val target = cleanPath(remotePath)
+        val data = openDataConnection()
+        val bytes = try {
+            val reply = command("RETR $target")
+            if (reply.code != 150 && reply.code != 125) {
+                throw FtpException("Server refused to read file: ${reply.text}")
+            }
+            data.soTimeout = DATA_TIMEOUT
+            val out = java.io.ByteArrayOutputStream()
+            data.getInputStream().use { input ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes) throw FtpException("File is too large to view (over ${maxBytes / 1024} KB).")
+                }
+            }
+            val done = readReply()
+            if (done.code != 226 && done.code != 250) {
+                throw FtpException("Reading file did not finish: ${done.text}")
+            }
+            out.toByteArray()
+        } finally {
+            runCatching { data.close() }
+        }
+        if (bytes.any { it == 0.toByte() }) throw FtpException("This file is binary and cannot be viewed here.")
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    private fun parseMlsd(line: String): FtpRemoteEntry? {
+        val parts = line.split(";", limit = 2)
+        if (parts.size < 2) return null
+        val facts = mutableMapOf<String, String>()
+        val raw = parts[0].trim().lowercase().split('=')
+        var i = 0
+        while (i + 1 < raw.size) {
+            facts[raw[i].trim()] = raw[i + 1].trim()
+            i += 2
+        }
+        val type = facts["type"] ?: return null
+        val name = parts[1].trim().substringAfterLast('/')
+        if (name.isEmpty()) return null
+        return FtpRemoteEntry(name, type == "dir" || type == "cdir" || type == "pdir", facts["size"]?.toLongOrNull() ?: 0L)
+    }
+
+    private fun parseList(line: String): FtpRemoteEntry? {
+        val unix = Regex("^([bcdlps-])\\S+\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s+\\S+\\s+(.+)$").find(line)
+        if (unix != null) {
+            val name = unix.groupValues[3].trim()
+            val isDir = unix.groupValues[1] == "d"
+            val size = unix.groupValues[2].toLongOrNull() ?: 0L
+            return FtpRemoteEntry(name.substringBefore(" -> "), isDir, size)
+        }
+        val dos = Regex("^\\S+\\s+\\S+\\s+(<DIR>|\\d+)\\s+(.+)$", RegexOption.IGNORE_CASE).find(line)
+        if (dos != null) {
+            val dir = dos.groupValues[1].equals("<DIR>", ignoreCase = true)
+            return FtpRemoteEntry(dos.groupValues[2].trim(), dir, if (dir) 0L else dos.groupValues[1].toLongOrNull() ?: 0L)
+        }
+        return null
     }
 
     fun upload(remotePath: String, file: File) {
@@ -191,5 +300,6 @@ class FtpClient(
         private const val CONNECT_TIMEOUT = 15_000
         private const val READ_TIMEOUT = 30_000
         private const val DATA_TIMEOUT = 120_000
+        const val MAX_TEXT_BYTES = 1_000_000
     }
 }
