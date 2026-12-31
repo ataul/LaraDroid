@@ -608,6 +608,8 @@ private fun ColumnScope.FilesSourceView(
                     val checked = rel in selected
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(enabled = !uploading) { onToggle(rel) }.padding(horizontal = 8.dp, vertical = 4.dp)) {
                         Checkbox(checked = checked, onCheckedChange = { onToggle(rel) }, enabled = !uploading)
+                        Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(entry.name, style = MaterialTheme.typography.bodySmall)
                             Text(formatFtpBytes(entry.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
