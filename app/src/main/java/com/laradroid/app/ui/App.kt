@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Lock
@@ -1867,8 +1868,17 @@ private fun FileManagerDialog(site: Site, onDismiss: () -> Unit) {
                                     }
                                     .padding(vertical = 8.dp, horizontal = 4.dp)
                             ) {
+                                if (entry.isDir) {
+                                    Icon(
+                                        Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                }
                                 Text(
-                                    if (entry.isDir) "${entry.name}/" else entry.name,
+                                    entry.name,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = if (entry.isDir) FontWeight.SemiBold else FontWeight.Normal,
                                     modifier = Modifier.weight(1f)
